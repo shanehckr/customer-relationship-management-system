@@ -34,6 +34,7 @@
           if (!data.success) {
             var err = new Error(data.message || "Something went wrong.");
             err.field = data.field || "";
+            err.status = res.status;
             throw err;
           }
           return data;
@@ -54,7 +55,8 @@
 
     var FIELD_INPUT = {
       full_name: "#csFullName", email: "#csEmail", phone: "#csPhone", code: "#csVerifyCode",
-      current_password: "#csCurrentPass", new_password: "#csNewPass", confirm_password: "#csConfirmPass"
+      current_password: "#csCurrentPass", new_password: "#csNewPass", confirm_password: "#csConfirmPass",
+      delete_password: "#csDeletePass", confirm: "#csDeleteConfirm"
     };
     function fieldError(field, message) {
       var holder = $('[data-cs-err="' + field + '"]');
@@ -133,8 +135,9 @@
       btn.addEventListener("click", function () {
         var target = btn.getAttribute("data-cs-go");
         if (target === "home" && personalDirty() && !window.confirm("You have unsaved changes. Discard them?")) return;
-        if (target === "home") { resetPersonalForm(); resetPasswordForm(); }
+        if (target === "home") { resetPersonalForm(); resetPasswordForm(); resetDeleteForm(); }
         show(target);
+        if (target === "delete") checkDelete();
       });
     });
 
@@ -308,6 +311,148 @@
           if (!err.field || !fieldError(err.field, err.message)) showAlert("#csPasswordAlert", err.message);
         })
         .then(function () { btn.disabled = false; });
+    });
+
+    /* ---------- delete account ---------- */
+    var deleteBlocked = false;      // true while an ongoing booking / unpaid balance / open inquiry stops the deletion
+
+    function resetDeleteForm() {
+      deleteBlocked = false;
+      $("#csDeleteBlock").hidden = true;
+      $("#csDeleteForm").reset();
+      $all("#csDeleteForm input").forEach(function (i) { if (i.id === "csDeletePass") i.type = "password"; });
+      $all("#csDeleteForm .settings-password-toggle i").forEach(function (ic) { ic.className = "bi bi-eye-slash"; });
+      clearErrors("#csDeleteForm");
+      hideAlert("#csDeleteAlert");
+      $("#csDeleteSave").disabled = true;
+    }
+
+    // the red button only turns on once DELETE is typed (and stays off while the account is blocked)
+    $("#csDeleteConfirm").addEventListener("input", function () {
+      $("#csDeleteSave").disabled = deleteBlocked || this.value.trim() !== "DELETE";
+    });
+
+    /* Opens a sidebar page (My Bookings / My Inquiries) by clicking its menu item, like the customer would. */
+    function goToPage(label) {
+      var root = document.querySelector("#sidebar, .sidebar, aside, nav") || document;
+      var hits = Array.prototype.slice.call(root.querySelectorAll("a, button, li, span, div")).filter(function (el) {
+        return !page.contains(el) && el.textContent.replace(/\s+/g, " ").trim() === label;
+      });
+      var deepest = hits.filter(function (el) { return !hits.some(function (o) { return o !== el && el.contains(o); }); })[0];
+      if (deepest) deepest.click();
+    }
+
+    /* Red panel inside the page (instead of a toast): one item per problem, with what to do and a button to open it. */
+    function showDeleteBlock(message, quiet) {
+      var box = $("#csDeleteBlock"), list = $("#csDeleteBlockList");
+      deleteBlocked = true;
+      $("#csDeleteSave").disabled = true;
+      list.textContent = "";
+      var items = [];
+      String(message || "").split(/\.\s+(?=[A-Z])/)
+        .map(function (t) { return t.replace(/\.$/, "").trim() + "."; })
+        .forEach(function (t) {
+          if (/cannot be deleted yet|can't be deleted yet/i.test(t)) return;
+          if (/^You still have/i.test(t) || !items.length) items.push({ text: t, hint: "" });
+          else items[items.length - 1].hint = (items[items.length - 1].hint + " " + t).trim();
+        });
+      if (!items.length) items.push({ text: String(message || "Your account can't be deleted right now."), hint: "" });
+      items.forEach(function (it) {
+        var li = document.createElement("li");
+        li.appendChild(document.createTextNode(it.text));
+        if (it.hint) {
+          var hint = document.createElement("span");
+          hint.className = "cs-block-hint";
+          hint.textContent = it.hint;
+          li.appendChild(hint);
+        }
+        var all = it.text + " " + it.hint;
+        var target = /BK-\d|booking|balance/i.test(all) ? "My Bookings" : (/INQ-\d|inquiry/i.test(all) ? "My Inquiries" : "");
+        if (target) {
+          var go = document.createElement("button");
+          go.type = "button";
+          go.className = "cs-link cs-block-go";
+          go.textContent = "View " + target;
+          go.addEventListener("click", function () { goToPage(target); });
+          li.appendChild(go);
+        }
+        list.appendChild(li);
+      });
+      box.hidden = false;
+      if (!quiet) box.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+
+    /* Asked as soon as the page opens, so the customer knows before typing a password. Needs action=delete_check in the API;
+       if the API does not have it yet this is silently skipped and the same panel shows after pressing Delete instead. */
+    function checkDelete() {
+      request("delete_check")
+        .then(function (data) { if (data.can_delete === false) showDeleteBlock(data.message, true); })
+        .catch(function () { /* delete_check not available */ });
+    }
+
+    $("#csDeleteCancel").addEventListener("click", function () { resetDeleteForm(); show("home"); });
+
+    /* The app's own confirmation modal (window.crmConfirm, same one the Inbox uses) instead of the browser's "localhost says" box.
+       If crmConfirm is not loaded, the same popup (same classes) is built here. Resolves true / false. */
+    function confirmDelete() {
+      var opts = {
+        title: "Delete your account?",
+        message: "This permanently deletes your account and cannot be undone.",
+        confirmText: "Yes, Delete",
+        cancelText: "Cancel",
+        danger: true
+      };
+      if (typeof window.crmConfirm === "function") return Promise.resolve(window.crmConfirm(opts));
+      return new Promise(function (resolve) {
+        if (!window.bootstrap || !window.bootstrap.Modal) { resolve(window.confirm(opts.message)); return; }
+        var el = document.createElement("div");
+        el.className = "modal fade";
+        el.tabIndex = -1;
+        el.setAttribute("aria-hidden", "true");
+        el.innerHTML = '<div class="modal-dialog modal-dialog-centered"><div class="modal-content custom-modal-card"><div class="modal-body">' +
+          '<h5 class="modal-title mb-2" data-t></h5><p class="modal-delete-text mb-4" data-m></p>' +
+          '<div class="d-flex justify-content-end align-items-center gap-3">' +
+          '<button type="button" class="btn modal-btn-cancel px-3" data-no></button>' +
+          '<button type="button" class="btn modal-btn-danger px-3" data-ok></button></div></div></div></div>';
+        el.querySelector("[data-t]").textContent = opts.title;
+        el.querySelector("[data-m]").textContent = opts.message;
+        el.querySelector("[data-no]").textContent = opts.cancelText;
+        el.querySelector("[data-ok]").textContent = opts.confirmText;
+        document.body.appendChild(el);
+        var answer = false;
+        var inst = new window.bootstrap.Modal(el);
+        el.querySelector("[data-ok]").addEventListener("click", function () { answer = true; inst.hide(); });
+        el.querySelector("[data-no]").addEventListener("click", function () { inst.hide(); });
+        el.addEventListener("hidden.bs.modal", function () { inst.dispose(); el.remove(); resolve(answer); });
+        inst.show();
+      });
+    }
+
+    $("#csDeleteForm").addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      clearErrors("#csDeleteForm");
+      hideAlert("#csDeleteAlert");
+      var pw = $("#csDeletePass").value;
+      var confirmText = $("#csDeleteConfirm").value.trim();
+      if (!pw) return void fieldError("delete_password", "Enter your password.");
+      if (confirmText !== "DELETE") return void fieldError("confirm", "Type DELETE to confirm.");
+
+      var btn = $("#csDeleteSave");
+      btn.disabled = true;
+      confirmDelete()
+        .then(function (ok) {
+          if (!ok) { btn.disabled = deleteBlocked || $("#csDeleteConfirm").value.trim() !== "DELETE"; return null; }
+          return request("delete_account", form({ password: pw, confirm: confirmText })).then(function (data) {
+            try { localStorage.removeItem("userName"); } catch (e) { /* storage blocked */ }
+            toast(data.message);
+            setTimeout(function () { window.location.href = "login.php"; }, 1500);
+          });
+        })
+        .catch(function (err) {
+          if (err.status === 409 || /cannot be deleted|can't be deleted/i.test(err.message)) showDeleteBlock(err.message);
+          else if (!err.field || !fieldError(err.field, err.message)) showAlert("#csDeleteAlert", err.message);
+          btn.disabled = deleteBlocked || $("#csDeleteConfirm").value.trim() !== "DELETE";
+        });
     });
 
     /* ---------- first load ---------- */

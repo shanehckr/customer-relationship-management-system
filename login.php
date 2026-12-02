@@ -18,6 +18,11 @@ session_set_cookie_params([
 
 session_start();
 
+// Do not cache the login page: Back / Forward must not show a stale form (or a stale redirect).
+header("Cache-Control: no-store, no-cache, must-revalidate, max-age=0");
+header("Pragma: no-cache");
+header("Expires: 0");
+
 // Reuse the shared MySQLi connection.
 require_once __DIR__ . "/config/database.php";
 
@@ -86,7 +91,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
                         r.role_name
                      FROM users AS u
                      INNER JOIN roles AS r ON r.role_id = u.role_id
-                     WHERE u.username = ? OR u.email = ?
+                     WHERE (u.username = ? OR u.email = ?) AND u.deleted_at IS NULL
                      LIMIT 1"
                 );
 

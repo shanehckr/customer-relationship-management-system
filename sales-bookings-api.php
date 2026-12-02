@@ -156,6 +156,7 @@ if ($action === 'request_payment') {
                 $ev = trim((string)($b['event_title'] ?? ''));
                 $text = 'Hi! Please settle the remaining balance of **' . quotePeso($balance) . '** for **' . ($ev !== '' ? $ev : 'your event')
                       . '** on or before **' . $dueLabel . '**. Tap Pay Now below to pay online (GCash or Maya).'
+                      . ' You can also check your payment details in **My Bookings > Payment Details**, or tap **View Payment Details** below.'
                       . ($note !== '' ? ' Note from our team: ' . $note : '');
                 $db->prepare("INSERT INTO `$DB_CRM`.cib_messages (conversation_id, sender_type, sender_name, message, attachments, created_at, payment_request_id) VALUES (?,?,?,?,NULL,?,?)")
                    ->execute([$conv['id'], 'staff', $staffName, $text, now(), $reqId]);
@@ -289,6 +290,9 @@ if ($action === 'update_progress') {
         if ($db->inTransaction()) $db->rollBack();
         throw $e;
     }
+    // Event name and reference used by the chat message and the bell notification below.
+    $nfEvent = trim((string)($b['event_title'] ?? '')) !== '' ? trim((string)$b['event_title']) : 'your event';
+    $nfRef = $b['booking_ref'] ?: 'BK-' . str_pad((string)$b['booking_id'], 4, '0', STR_PAD_LEFT);
     // Bell: tell the customer (the last step also completes the booking, which then asks for feedback).
     // Inbox: the same update as a chat message under the assigned staff's name (the last step is skipped: the "Rate Now" message follows it).
     if ($def && !$isLast && !empty($b['inquiry_id'])) {

@@ -368,6 +368,11 @@ try {
             if ($passwordError !== null) {
                 fail($passwordError, 422, ["field" => "password"]);
             }
+            // Only a Strong password may create an account (same rating as the strength meter).
+            $strengthError = passwordStrengthError($password);
+            if ($strengthError !== null) {
+                fail($strengthError, 422, ["field" => "password"]);
+            }
             if (!hash_equals($password, $confirm)) {
                 fail("Passwords do not match.", 422, ["field" => "confirm_password"]);
             }

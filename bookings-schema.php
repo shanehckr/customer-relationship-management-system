@@ -64,7 +64,7 @@ function bookingProgress(array $b): array {
     elseif ($fi >= $last) $current = $total;               // last step reached: everything done
     elseif ($fi >= 0) $current = 2 + $fi;                  // that step is happening now
     elseif ($completed && $paid) $current = $total;        // auto-completed after the event date
-    elseif ($paid) $current = 2;                           // paid: Preparing Food is next
+    elseif ($paid) $current = 1;                           // paid, nothing marked yet: still at Fully Paid (Preparing Food has not started)
     else $current = 1;                                     // waiting for full payment
 
     $next = null; $blocked = '';

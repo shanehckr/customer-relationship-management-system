@@ -208,7 +208,7 @@
 
                 <div class="lg-head">
                     <p class="lg-sub">Edit the Terms of Service and Privacy Policy that customers see. Every save creates a new version, and old versions are never lost.</p>
-                    <a class="btn settings-secondary-btn modal-btn-cancel px-4 d-inline-flex align-items-center gap-2"
+                    <a class="btn modal-btn-save px-4 d-inline-flex align-items-center gap-2"
                         href="terms.php" target="_blank" rel="noopener">
                         <i class="bi bi-box-arrow-up-right" aria-hidden="true"></i>
                         <span>View public page</span>
@@ -231,6 +231,11 @@
                             <button type="button" class="lg-link-btn is-accent" id="lgBackToCurrent">Back to current version</button>
                         </div>
 
+                        <div class="lg-banner" id="lgDraftBanner" hidden>
+                            <span id="lgDraftText"></span>
+                            <button type="button" class="lg-link-btn is-accent" id="lgDraftDiscard">Discard draft</button>
+                        </div>
+
                         <div class="lg-toolbar" id="lgToolbar" role="toolbar" aria-label="Formatting">
                             <button type="button" class="lg-tool" data-cmd="formatBlock" data-val="<h3>" title="Section heading">Heading</button>
                             <button type="button" class="lg-tool" data-cmd="formatBlock" data-val="<h4>" title="Smaller heading">Subheading</button>
@@ -239,6 +244,21 @@
                             <button type="button" class="lg-tool" data-cmd="bold" title="Bold" aria-label="Bold"><i class="bi bi-type-bold"></i></button>
                             <button type="button" class="lg-tool" data-cmd="italic" title="Italic" aria-label="Italic"><i class="bi bi-type-italic"></i></button>
                             <button type="button" class="lg-tool" data-cmd="underline" title="Underline" aria-label="Underline"><i class="bi bi-type-underline"></i></button>
+                            <span class="lg-sep"></span>
+                            <button type="button" class="lg-tool lg-size" data-size="-1" title="Smaller text (select text first)" aria-label="Smaller text"><span class="lg-a lg-a-sm">A</span><span>-</span></button>
+                            <span class="lg-size-box"><input type="text" class="lg-size-input" id="lgSizeVal" inputmode="numeric" maxlength="2" value="15" autocomplete="off" aria-label="Text size in px" title="Type a size (8-72) and press Enter"><span class="lg-size-unit">px</span></span>
+                            <button type="button" class="lg-tool lg-size" data-size="1" title="Bigger text (select text first)" aria-label="Bigger text"><span class="lg-a lg-a-lg">A</span><span>+</span></button>
+                            <span class="lg-sep"></span>
+                            <div class="lg-align" id="lgAlign">
+                                <button type="button" class="lg-tool lg-align-btn" id="lgAlignBtn" title="Align text" aria-label="Text alignment" aria-haspopup="true" aria-expanded="false"><i class="bi bi-text-left" id="lgAlignIcon"></i><i class="bi bi-caret-down-fill lg-caret"></i></button>
+                                <div class="lg-align-menu" id="lgAlignMenu" role="menu" aria-label="Text alignment" hidden>
+                                    <button type="button" class="lg-align-opt" data-align="left" title="Align left" aria-label="Align left"><i class="bi bi-text-left"></i></button>
+                                    <button type="button" class="lg-align-opt" data-align="center" title="Center" aria-label="Center"><i class="bi bi-text-center"></i></button>
+                                    <button type="button" class="lg-align-opt" data-align="right" title="Align right" aria-label="Align right"><i class="bi bi-text-right"></i></button>
+                                    <button type="button" class="lg-align-opt" data-align="justify" title="Justify" aria-label="Justify"><i class="bi bi-justify"></i></button>
+                                    <div class="lg-align-caption" id="lgAlignCaption" aria-live="polite">Now: Align left</div>
+                                </div>
+                            </div>
                             <span class="lg-sep"></span>
                             <button type="button" class="lg-tool" data-cmd="insertUnorderedList" title="Bullet list" aria-label="Bullet list"><i class="bi bi-list-ul"></i></button>
                             <button type="button" class="lg-tool" data-cmd="insertOrderedList" title="Numbered list" aria-label="Numbered list"><i class="bi bi-list-ol"></i></button>
@@ -262,6 +282,7 @@
                         <div class="lg-actions">
                             <button type="button" class="btn modal-btn-save settings-primary-btn px-4" id="lgSave">Save as new version</button>
                             <button type="button" class="btn settings-secondary-btn modal-btn-cancel px-4" id="lgDiscard">Discard changes</button>
+                            <span class="lg-draft-status" id="lgDraftStatus" aria-live="polite"></span>
                         </div>
                     </div>
 

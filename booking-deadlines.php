@@ -546,6 +546,13 @@ function processBalanceDeadlines(AppDatabase $db, string $crm): array {
                 $cur = $lock->fetch();
                 if (!$cur || $cur['booking_status'] !== 'Confirmed' || bookingBalanceDue($cur) <= 0) { $db->rollBack(); continue; }   // paid a moment ago
                 $db->prepare("UPDATE bookings SET booking_status = 'Cancelled' WHERE booking_id = ?")->execute([$bid]);
+                // note on the inquiry so Sales Staff see why (shown in My Inquiries > Quotation Information)
+                if ($iid > 0) {
+                    try {
+                        $db->prepare("UPDATE leads SET decline_reason = ? WHERE `" . quoteLeadPk($db) . "` = ?")
+                           ->execute(['The remaining balance of ' . $money . ' was not paid by ' . $deadlineText . ', so the booking was cancelled automatically. The deposit is non-refundable.', $iid]);
+                    } catch (Throwable $e) { error_log('booking-deadlines: could not save the cancellation note for inquiry ' . $iid . ': ' . $e->getMessage()); }
+                }
                 $db->prepare("INSERT INTO booking_status_history (booking_id, status_type, old_status, new_status, remarks)
                               VALUES (?, 'booking', 'Confirmed', 'Cancelled', 'Automatically cancelled after the payment deadline.')")
                    ->execute([$bid]);

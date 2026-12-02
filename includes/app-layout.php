@@ -6,6 +6,51 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title><?= htmlspecialchars((string) $_SESSION["role_name"], ENT_QUOTES | ENT_SUBSTITUTE, "UTF-8") ?> Dashboard</title>
 
+    <!-- LEAVE = LOGOUT. If the user leaves this page (Back to the New Tab page, another site, ...) and later comes
+         back with the Back / Forward button, the session is ended and the login page opens.
+         - A refresh (F5) is NOT a leave: the flag is cleared again on the next load.
+         - Back presses that only hit the logout guard (see the "Confirm Logout" script below) are not a leave either.
+         - The flag lives in sessionStorage, so it only affects this browser tab (other tabs stay logged in).
+         Also: when an old copy of the page comes back from the browser history, ask the server if the session is alive. -->
+    <script>
+        (function () {
+            var KEY = "crmLeftApp";
+            var nav = performance.getEntriesByType("navigation")[0];
+            var type = nav ? nav.type : "";
+            var level = function () { return history.state && history.state.crmBackGuard ? history.state.level : 0; };
+            var left = false;
+            try { left = sessionStorage.getItem(KEY) === "1"; sessionStorage.removeItem(KEY); } catch (e) { /* storage blocked */ }
+
+            function forceLogout() {
+                document.documentElement.style.visibility = "hidden";   // no flash of the dashboard
+                window.location.replace("logout.php");
+            }
+
+            // 1) Came back with Back / Forward after leaving -> log in again.
+            if (left && type === "back_forward" && level() === 0) { forceLogout(); return; }
+
+            // 2) Remember that this page is being left (the next load clears it again, e.g. after F5).
+            window.addEventListener("pagehide", function () {
+                try { sessionStorage.setItem(KEY, "1"); } catch (e) { /* storage blocked */ }
+            });
+
+            window.addEventListener("pageshow", function (event) {
+                if (event.persisted) {                       // restored from the browser's back-forward cache
+                    try { sessionStorage.removeItem(KEY); } catch (e) { /* storage blocked */ }
+                    if (level() === 0) forceLogout(); else window.location.reload();
+                    return;
+                }
+                if (type !== "back_forward") return;
+                // Old copy from the history: make sure the session still exists on the server.
+                fetch("session-check.php", { cache: "no-store", credentials: "same-origin" })
+                    .then(function (response) {
+                        if (response.status === 401) window.location.replace("login.php");
+                    })
+                    .catch(function () { /* offline: leave the page as it is */ });
+            });
+        })();
+    </script>
+
     <!-- Restore the collapsed sidebar state before rendering. -->
     <script>
         (function () {
@@ -381,6 +426,82 @@
     <script src="all-pages-js/notification.js"></script>
     <script src="all-pages-js/download-export.js?v=3"></script>
     <script src="all-pages-js/date-picker.js?v=1" defer></script>
+
+    <!-- Browser Back button = ask "Confirm Logout" first (same modal as the Logout menu item).
+         - Back (even a fast double click): stay on the page and open the modal. Cancel / X: stay logged in.
+         - Log Out: remove the extra history entries, then replace the dashboard with logout.php / login.php,
+           so Back after logging out never returns to the dashboard.
+         Several guard entries are used (not one), so a fast double click on Back cannot jump over the guard. -->
+    <script>
+        document.addEventListener("DOMContentLoaded", () => {
+            const modalEl = document.getElementById("logoutConfirmationModal");
+            const confirmBtn = document.getElementById("logoutConfirmBtn");
+            if (!modalEl || !confirmBtn || !window.bootstrap) return;
+
+            const logoutModal = bootstrap.Modal.getOrCreateInstance(modalEl);
+            const GUARDS = 3;               // extra history entries kept in front of the real page
+            let loggingOut = false;
+            let armed = false;
+            let guardHref = "";
+
+            // 0 = the real page, 1..GUARDS = guard entries
+            const level = () => (history.state && history.state.crmBackGuard ? history.state.level : 0);
+
+            // Top the guard entries up to GUARDS, starting from the entry we are on now.
+            const fillGuards = () => {
+                guardHref = window.location.href;
+                for (let i = level() + 1; i <= GUARDS; i++) {
+                    history.pushState({ crmBackGuard: true, level: i }, "", guardHref);
+                }
+            };
+
+            // Chrome / Edge SKIP history entries added before the user touched the page, so the guards are
+            // added after the first click, key press or tap (otherwise Back would leave the site).
+            const gestures = ["click", "keydown", "pointerup", "touchend"];
+            const arm = () => {
+                if (armed) return;
+                armed = true;
+                gestures.forEach((type) => window.removeEventListener(type, onGesture, true));
+                fillGuards();
+            };
+            const onGesture = () => setTimeout(arm, 0);   // after the click's own action has finished
+            if (navigator.userActivation && navigator.userActivation.hasBeenActive) {
+                arm();
+            } else {
+                gestures.forEach((type) => window.addEventListener(type, onGesture, true));
+            }
+
+            // Arrived here by pressing Back onto an older guard entry (e.g. after a refresh): ask right away.
+            const navEntry = performance.getEntriesByType("navigation")[0];
+            if (navEntry && navEntry.type === "back_forward" && level() > 0) logoutModal.show();
+
+            window.addEventListener("popstate", () => {
+                if (loggingOut || !armed) return;
+                // The address changed (e.g. a #link inside the app): not the Back button, leave it alone.
+                if (window.location.href !== guardHref) { guardHref = window.location.href; return; }
+                fillGuards();           // put the guards back, so Back asks again next time
+                logoutModal.show();
+            });
+
+            confirmBtn.addEventListener("click", (event) => {
+                event.preventDefault();
+                loggingOut = true;
+                const target = confirmBtn.getAttribute("href") || "logout.php";
+                let done = false;
+                const go = () => { if (done) return; done = true; window.location.replace(target); };
+
+                const steps = level();
+                if (steps > 0) {
+                    // Step back over the guard entries first, then replace the real page with the login page.
+                    window.addEventListener("popstate", go, { once: true });
+                    setTimeout(go, 400);        // safety net
+                    history.go(-steps);
+                } else {
+                    go();
+                }
+            });
+        });
+    </script>
 
     <!-- Handle sidebar collapse state. -->
     <script>

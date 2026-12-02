@@ -177,11 +177,17 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
                         if ($deliveryStatus === "SENT") {
                             $feedbackHeading = "Password Reset Link Sent!";
                             $feedbackMessage = "We've sent a password reset link to your registered email address. Please check your inbox and spam folder.";
+                        } else {
+                            $formError = "We couldn't send the reset email right now. Please try again later.";
                         }
+                    } else {
+                        // A link was already sent in the last 60 seconds; tell the user instead of showing nothing.
+                        $feedbackHeading = "Reset Link Already Sent";
+                        $feedbackMessage = "We already sent a password reset link to this email address a moment ago. Please check your inbox and spam folder, or try again in about a minute.";
                     }
                 } elseif (!$user) {
-                    $feedbackHeading = "Email Address Not Found";
-                    $feedbackMessage = "We couldn't find an account linked to this email address. Please double-check your email or sign up to create an account.";
+                    $feedbackHeading = "Check your email";
+                    $feedbackMessage = "If an account exists for that address, we've sent a password reset link. Please check your inbox and spam folder..";
                 }
             } catch (Throwable $e) {
                 error_log("Password reset request processing failed (" . get_class($e) . ", code " . $e->getCode() . ").");
@@ -260,7 +266,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
             <label for="email" class="form-label">Email address</label>
             <div class="input-wrapper position-relative">
               <img src="icons/email-icon.svg" class="input-icon position-absolute" alt="Email Icon">
-              <input type="email" id="email" name="email" class="form-control<?= $emailError !== "" ? " is-invalid" : "" ?>" autocomplete="email" maxlength="150" required placeholder="name@example.com" value="<?= htmlspecialchars($email ?? "", ENT_QUOTES, "UTF-8") ?>" aria-describedby="forgotEmailError" <?= $emailError !== "" ? 'aria-invalid="true"' : "" ?>>
+              <input type="email" id="email" name="email" class="form-control<?= $emailError !== "" ? " is-invalid" : "" ?>" autocomplete="email" maxlength="150" required placeholder="name@gmail.com" value="<?= htmlspecialchars($email ?? "", ENT_QUOTES, "UTF-8") ?>" aria-describedby="forgotEmailError" <?= $emailError !== "" ? 'aria-invalid="true"' : "" ?>>
             </div>
             <div class="su-field-error" id="forgotEmailError" aria-live="polite"><?= htmlspecialchars($emailError, ENT_QUOTES, "UTF-8") ?></div>
           </div>

@@ -255,7 +255,7 @@ if ($action === 'quotation_send') {
                 . ' Total: ' . quotePeso($q['total'])
                 . '. Deposit to reserve your date: ' . quotePeso($q['deposit_amount']) . ' (' . (int)($q['deposit_rate'] ?? round(QUOTE_DEPOSIT_RATE * 100)) . '%).'
                 . ' Valid until ' . deadlineLabel($q['valid_until'], $q['valid_until_time'] ?? null) . '.'
-                . ' Please open My Inquiries > Quotation to accept or decline it.'
+                . ' Please open **My Inquiries > Quotation**, or tap **View Quotation** below, to accept, decline, or request changes.'
                 . ' Note: once your deposit is paid, your booking is confirmed and the event date is reserved for you.';
             $db->prepare("INSERT INTO `$DB_CRM`.cib_messages (conversation_id, sender_type, sender_name, message, attachments, quotation_id, created_at) VALUES (?,?,?,?,NULL,?,?)")
                ->execute([$conv['id'], 'staff', $staff['name'], $text, $q['quotation_id'], now()]);

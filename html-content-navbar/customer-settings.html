@@ -37,6 +37,14 @@
         </span>
         <i class="bi bi-chevron-right cs-row-chevron"></i>
       </button>
+      <button type="button" class="cs-row" data-cs-go="delete">
+        <span class="cs-row-icon" style="background:rgba(255,77,79,.15);color:#ff4d4f"><i class="bi bi-person-x"></i></span>
+        <span class="cs-row-text">
+          <span class="cs-row-title">Delete Account</span>
+          <span class="cs-row-desc">Permanently close your account and remove your personal information.</span>
+        </span>
+        <i class="bi bi-chevron-right cs-row-chevron"></i>
+      </button>
     </div>
   </section>
 
@@ -147,6 +155,52 @@
       <div class="cs-actions">
         <button type="button" class="btn modal-btn-cancel px-4" id="csPasswordCancel">Cancel</button>
         <button type="submit" class="btn modal-btn-save px-4" id="csPasswordSave">Update Password</button>
+      </div>
+    </form>
+  </section>
+
+  <!-- ============ DELETE ACCOUNT ============ -->
+  <section class="cs-view" data-cs-view="delete">
+    <button type="button" class="cs-back" data-cs-go="home"><i class="bi bi-arrow-left" aria-hidden="true"></i>Back to Profile Settings</button>
+    <h2 class="settings-title mb-1">Delete Account</h2>
+    <p class="settings-description mb-4">Permanently close your account. This cannot be undone.</p>
+
+    <form class="card rounded-4 p-4 mb-3" id="csDeleteForm" novalidate autocomplete="off">
+      <div class="cs-alert" id="csDeleteAlert" role="alert"></div>
+
+      <div class="cs-block" id="csDeleteBlock" hidden role="alert">
+        <div class="cs-block-title"><i class="bi bi-exclamation-triangle-fill"></i>Your account can't be deleted yet</div>
+        <ul class="cs-block-list" id="csDeleteBlockList"></ul>
+      </div>
+
+      <div class="cs-reqs">
+        <h5 class="mb-2">Before you continue</h5>
+        <ul>
+          <li>Your name, email address, contact number and profile photo are permanently removed.</li>
+          <li>You will be logged out and will no longer be able to log in with this account.</li>
+          <li>You cannot delete your account while you have an active inquiry or an unpaid balance. Wait until it is completed or settled, or cancel it first.</li>
+          <li>Past orders and payments are kept for the business's records, without your personal details.</li>
+        </ul>
+      </div>
+
+      <div class="mb-3">
+        <label class="modal-input-label" for="csDeletePass">Your password <span class="cs-req">*</span></label>
+        <div class="settings-password-group">
+          <input class="form-control modal-input-field" type="password" id="csDeletePass" maxlength="72" autocomplete="current-password" placeholder="Enter your password">
+          <button type="button" class="btn settings-password-toggle" data-cs-eye="csDeletePass" aria-label="Show password"><i class="bi bi-eye-slash"></i></button>
+        </div>
+        <div class="cs-error" data-cs-err="delete_password"></div>
+      </div>
+
+      <div class="mb-3">
+        <label class="modal-input-label" for="csDeleteConfirm">Type <strong>DELETE</strong> to confirm <span class="cs-req">*</span></label>
+        <input class="form-control modal-input-field" type="text" id="csDeleteConfirm" maxlength="10" autocomplete="off" placeholder="DELETE">
+        <div class="cs-error" data-cs-err="confirm"></div>
+      </div>
+
+      <div class="cs-actions">
+        <button type="button" class="btn modal-btn-cancel px-4" id="csDeleteCancel">Cancel</button>
+        <button type="submit" class="btn modal-btn-danger px-4" id="csDeleteSave" disabled>Delete My Account</button>
       </div>
     </form>
   </section>

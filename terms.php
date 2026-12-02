@@ -26,6 +26,7 @@ function legal_date(array $doc): string
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Terms and Privacy Policy - Customer Management System</title>
   <link rel="stylesheet" href="all-pages-css/terms.css">
+  <script src="all-pages-js/theme.js"></script>
 </head>
 <body>
   <div class="page">

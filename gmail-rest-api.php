@@ -57,7 +57,7 @@ function sendPaymentEmail(array $data): bool
         'Balance payment' => $isBalance ? 'PHP ' . number_format((float) ($data['paid'] ?? 0), 2) : '',
         'Remaining balance' => 'PHP ' . number_format(max(0, $remaining), 2),
     ];
-    return EmailNotificationService::queue(
+    $notificationId = EmailNotificationService::queue(
         $db,
         (int) ($data['customer_id'] ?? 0),
         $recipient['email'],
@@ -78,5 +78,13 @@ function sendPaymentEmail(array $data): bool
         $dedupe,
         'booking',
         (int) ($data['booking_id'] ?? 0)
-    ) !== null;
+    );
+    if ($notificationId === null) return false;
+    // Send right away (same as the other CRM emails). If this fails, the row stays QUEUED and the queue worker retries it.
+    try {
+        (new EmailQueueWorker($db, $service, $config))->processOne($notificationId);
+    } catch (Throwable $e) {
+        error_log('Payment email immediate send failed: ' . $e->getMessage());
+    }
+    return true;
 }

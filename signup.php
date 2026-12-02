@@ -86,7 +86,7 @@ if (empty($_SESSION["signup_csrf_token"])) {
               <label for="suEmail" class="form-label">Email address</label>
               <div class="input-wrapper position-relative">
                 <img src="icons/email-icon.svg" class="input-icon position-absolute" alt="">
-                <input type="email" id="suEmail" name="email" class="form-control" autocomplete="email" maxlength="150" placeholder="name@example.com" aria-describedby="suEmailError" required>
+                <input type="email" id="suEmail" name="email" class="form-control" autocomplete="email" maxlength="150" placeholder="name@gmail.com" aria-describedby="suEmailError" required>
               </div>
               <div class="su-field-error" id="suEmailError" data-su-error-for="email" aria-live="polite"></div>
             </div>
@@ -101,7 +101,7 @@ if (empty($_SESSION["signup_csrf_token"])) {
           <!-- ============ STEP 2: OTP ============ -->
           <section class="su-step" data-step="2" aria-labelledby="suTitle2">
             <h2 class="su-title" id="suTitle2">Enter the 6-digit code</h2>
-            <p class="reset-desc su-desc">Sent to <strong id="suMasked">na••••@example.com</strong>. Check your inbox and spam folder.</p>
+            <p class="reset-desc su-desc">Sent to <strong id="suMasked">na••••@gmail.com</strong>. Check your inbox and spam folder.</p>
 
             <div class="mb-2">
               <label class="form-label" id="suOtpLabel">Verification code</label>

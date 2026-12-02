@@ -167,15 +167,8 @@
     return "";
   }
 
-  function updateStrength(password) {
-    var meter = $("suStrength");
-    var bar = $("suStrengthBar");
-    var label = $("suStrengthLabel");
-    if (!password) {
-      meter.classList.add("d-none");
-      return;
-    }
-
+  // Rates a password as Weak / Fair / Strong. Shared by the meter and the Create Account check.
+  function rateStrength(password) {
     var chars = Array.from(password);
     var pool = 0;
     if (/[a-z]/.test(password)) pool += 26;
@@ -187,8 +180,12 @@
       .replace(/@/g, "a").replace(/\$/g, "s").replace(/[^a-z0-9]/g, "");
     var leetNormalized = normalized.replace(/0/g, "o").replace(/1/g, "i")
       .replace(/3/g, "e").replace(/5/g, "s").replace(/7/g, "t");
+    var tip = "";
     var commonFragments = ["password", "welcome", "qwerty", "admin", "letmein", "sunshine", "iloveyou"];
-    if (commonFragments.some(function (fragment) { return normalized.indexOf(fragment) !== -1; })) score -= 30;
+    if (commonFragments.some(function (fragment) { return normalized.indexOf(fragment) !== -1; })) {
+      score -= 30;
+      tip = "Avoid common words like \"welcome\" or \"password\".";
+    }
 
     var run = 1;
     var longestRun = 1;
@@ -197,19 +194,48 @@
       run = Math.abs(difference) === 1 ? run + 1 : 1;
       longestRun = Math.max(longestRun, run);
     }
-    if (longestRun >= 4) score -= (longestRun - 2) * 5;
+    if (longestRun >= 4) {
+      score -= (longestRun - 2) * 5;
+      if (!tip) tip = "Avoid sequences like 1234 or abcd.";
+    }
     var unique = new Set(chars).size;
-    if (unique < chars.length * 0.6) score -= (chars.length - unique) * 2;
+    if (unique < chars.length * 0.6) {
+      score -= (chars.length - unique) * 2;
+      if (!tip) tip = "Avoid repeating the same characters.";
+    }
     if (COMMON_PASSWORDS.indexOf(normalized) !== -1 || COMMON_PASSWORDS.indexOf(leetNormalized) !== -1) score = 0;
 
     var strength = score < 45 ? "Weak" : (score < 70 ? "Fair" : "Strong");
+    // A password that fails a required rule can never be rated Strong
+    if (strength === "Strong" && passwordError(password) !== "") strength = "Fair";
+    return { strength: strength, tip: tip };
+  }
+
+  // Only a "Strong" password may be used to create an account.
+  function strengthError(password) {
+    var rating = rateStrength(password);
+    if (rating.strength === "Strong") return "";
+    return "Password is too weak. " + (rating.tip || "Make it longer or less predictable.");
+  }
+
+  function updateStrength(password) {
+    var meter = $("suStrength");
+    var bar = $("suStrengthBar");
+    var label = $("suStrengthLabel");
+    if (!password) {
+      meter.classList.add("d-none");
+      return;
+    }
+    var rating = rateStrength(password);
+    var strength = rating.strength;
+    var tip = rating.tip;
     var className = "is-" + strength.toLowerCase();
     var value = strength === "Weak" ? 33 : (strength === "Fair" ? 66 : 100);
     meter.classList.remove("is-weak", "is-fair", "is-strong", "d-none");
     meter.classList.add(className);
     bar.style.width = value + "%";
     bar.setAttribute("aria-valuenow", String(value));
-    label.textContent = "Password strength: " + strength + ".";
+    label.textContent = "Password strength: " + strength + "." + (tip && strength !== "Strong" ? " " + tip : "");
   }
 
   function clearIfCorrected(input) {
@@ -234,12 +260,13 @@
     else if (field === "phone") {
       var phoneMessage = phoneError(input.value);
       valid = phoneMessage === "";
-      if (!valid) setFieldError("phone", phoneMessage, false);
+      // Only refresh the message if an error is already showing; don't flag a number that's still being typed.
+      if (!valid && error && error.textContent) error.textContent = phoneMessage;
     } else if (field === "username") {
       valid = usernameError(input.value) === "";
       if (!valid && error && error.textContent) error.textContent = usernameError(input.value);
     } else if (field === "password") {
-      var message = passwordError(input.value);
+      var message = passwordError(input.value) || strengthError(input.value);
       valid = message === "";
       if (!valid && error && error.textContent) error.textContent = message;
       updateStrength(input.value);
@@ -272,14 +299,28 @@
     }
     if (alertBox.textContent === "Please complete the required fields.") clearAlert();
   });
-  $("suUsername").addEventListener("blur", function () {
+  // Skip blur validation when the field is empty or focus moved to a link (e.g. "Log in" / "Back"),
+  // so leaving the page doesn't flash a "required" error. Empty fields are still caught on submit.
+  function skipBlurCheck(input, e) {
+    var next = e && e.relatedTarget;
+    return !input.value.trim() || Boolean(next && next.closest && next.closest("a"));
+  }
+  $("suUsername").addEventListener("blur", function (e) {
+    if (skipBlurCheck(this, e)) return;
     var message = usernameError(this.value);
     var error = form.querySelector('[data-su-error-for="username"]');
     if (!message && error && error.textContent === "This username is already taken.") return;
     if (message) setFieldError("username", message, false);
     else clearFieldError("username");
   });
-  $("suEmail").addEventListener("blur", function () {
+  $("suPhone").addEventListener("blur", function (e) {
+    if (skipBlurCheck(this, e)) return;
+    var message = phoneError(this.value);
+    if (message) setFieldError("phone", message, false);
+    else clearFieldError("phone");
+  });
+  $("suEmail").addEventListener("blur", function (e) {
+    if (skipBlurCheck(this, e)) return;
     var message = emailError(this.value);
     var error = form.querySelector('[data-su-error-for="email"]');
     if (!message && error && error.textContent === "This email address is already registered.") return;
@@ -287,6 +328,20 @@
     else clearFieldError("email");
   });
   $("suTerms").addEventListener("change", function () { clearIfCorrected(this); });
+  // Confirm password: warn if it is left empty (once a password is typed) or does not match.
+  $("suConfirm").addEventListener("blur", function (e) {
+    var next = e && e.relatedTarget;
+    // Don't flash an error when the user is just heading to a link or a Back button.
+    if (next && ((next.closest && next.closest("a")) || next.id === "suBack" || next.hasAttribute("data-back"))) return;
+    var pw = $("suPassword").value;
+    if (!this.value) {
+      if (pw) setFieldError("confirm_password", "Please confirm your password.", false);
+    } else if (this.value !== pw) {
+      setFieldError("confirm_password", "Passwords do not match.", false);
+    } else {
+      clearFieldError("confirm_password");
+    }
+  });
 
   /* ---------------- steps ---------------- */
 
@@ -632,6 +687,14 @@
     var pwError = passwordError(pw);
     if (pwError) {
       return setFieldError("password", pwError);
+    }
+    var weakError = strengthError(pw);
+    if (weakError) {
+      updateStrength(pw);
+      return setFieldError("password", weakError);
+    }
+    if (!confirm.value) {
+      return setFieldError("confirm_password", "Please confirm your password.");
     }
     if (confirm.value !== pw) {
       return setFieldError("confirm_password", "Passwords do not match.");

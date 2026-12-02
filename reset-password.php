@@ -18,8 +18,26 @@ if (empty($_SESSION["reset_csrf_token"])) {
 
 $token = (string) ($_POST["token"] ?? $_GET["token"] ?? "");
 $errorMessage = "";
+$passwordFieldError = "";
 $validToken = false;
 $resetRow = null;
+
+/** True when the typed password is the account's current password (compared against the stored hash). */
+function passwordMatchesCurrent(mysqli $conn, int $userId, string $password): bool
+{
+    try {
+        $statement = $conn->prepare("SELECT password_hash FROM users WHERE user_id = ? LIMIT 1");
+        $statement->bind_param("i", $userId);
+        $statement->execute();
+        $row = $statement->get_result()->fetch_assoc();
+        $statement->close();
+        return $row !== null && is_string($row["password_hash"]) && $row["password_hash"] !== ""
+            && password_verify($password, $row["password_hash"]);
+    } catch (Throwable $e) {
+        error_log("Current-password check failed (" . get_class($e) . ").");
+        return false;
+    }
+}
 
 // A valid token is 64 hex characters, still unexpired, and belongs to an active user.
 if (preg_match('/^[a-f0-9]{64}$/', $token) === 1) {
@@ -54,10 +72,16 @@ if ($validToken && $_SERVER["REQUEST_METHOD"] === "POST") {
         $errorMessage = "Please enter a new password.";
     } elseif (($passwordError = passwordPolicyError($password)) !== null) {
         $errorMessage = $passwordError;
+    } elseif (($strengthError = passwordStrengthError($password)) !== null) {
+        $errorMessage = $strengthError;
+        $passwordFieldError = $strengthError;
     } elseif ($confirm === "") {
         $errorMessage = "Please confirm your password.";
     } elseif ($password !== $confirm) {
         $errorMessage = "Passwords do not match.";
+    } elseif (passwordMatchesCurrent($conn, (int) $resetRow["user_id"], $password)) {
+        $errorMessage = "This is your current password. Please choose a new one.";
+        $passwordFieldError = $errorMessage;
     } else {
         $transactionOpen = false;
         try {
@@ -160,6 +184,10 @@ if ($validToken && $_SERVER["REQUEST_METHOD"] === "POST") {
 
     <section class="login-panel d-flex flex-column justify-content-center">
       <div class="form-content w-100">
+        <div class="mb-4">
+          <a href="login.php" class="back-link back-nav"><svg class="back-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"></path></svg><span>Back to login</span></a>
+        </div>
+
         <h1 class="fw-bold mb-3">
           <span class="reset-word">New</span>
           <span class="password-word">Password</span>
@@ -181,7 +209,7 @@ if ($validToken && $_SERVER["REQUEST_METHOD"] === "POST") {
               <label for="password" class="form-label">New Password</label>
               <div class="password-wrapper position-relative">
                 <img src="icons/password-icon.svg" class="input-icon position-absolute" alt="Password Icon">
-                <input type="password" id="password" name="password" class="form-control" autocomplete="new-password" minlength="12" maxlength="72" aria-describedby="resetPasswordHelp" required placeholder="Enter new password">
+                <input type="password" id="password" name="password" class="form-control<?= $passwordFieldError !== "" ? " is-invalid" : "" ?>" autocomplete="new-password" minlength="12" maxlength="72" aria-describedby="resetPasswordHelp" required placeholder="Enter new password">
 
                 <button type="button" class="toggle-password position-absolute border-0 bg-transparent" data-target="password" aria-label="Toggle password visibility">
                   <img src="icons/eye-closed.svg" class="eye-closed-icon" alt="Show Password">
@@ -195,7 +223,7 @@ if ($validToken && $_SERVER["REQUEST_METHOD"] === "POST") {
                 </div>
                 <span class="su-strength-label" id="resetStrengthLabel"></span>
               </div>
-              <div class="su-field-error" id="resetPasswordError" aria-live="polite"></div>
+              <div class="su-field-error" id="resetPasswordError" aria-live="polite"><?= htmlspecialchars($passwordFieldError, ENT_QUOTES, "UTF-8") ?></div>
             </div>
 
             <div class="mb-3">
@@ -212,8 +240,7 @@ if ($validToken && $_SERVER["REQUEST_METHOD"] === "POST") {
               <div class="su-field-error" id="resetConfirmError" aria-live="polite"></div>
             </div>
 
-            <button type="submit" class="btn btn-submit rounded-pill w-100 fw-semibold mb-3">Save New Password</button>
-            <a href="login.php" class="back-link back-nav align-self-start"><svg class="back-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"></path></svg><span>Back to Log in</span></a>
+            <button type="submit" class="btn btn-submit rounded-pill w-100 fw-semibold">Save New Password</button>
           </form>
         <?php endif; ?>
       </div>
@@ -263,15 +290,8 @@ if ($validToken && $_SERVER["REQUEST_METHOD"] === "POST") {
         return "";
       }
 
-      function updateStrength(password) {
-        var meter = document.getElementById("resetStrength");
-        var bar = document.getElementById("resetStrengthBar");
-        var label = document.getElementById("resetStrengthLabel");
-        if (!password) {
-          meter.classList.add("d-none");
-          return;
-        }
-
+      // Rates a password as Weak / Fair / Strong. Shared by the meter and the Save New Password check.
+      function rateStrength(password) {
         var chars = Array.from(password);
         var pool = 0;
         if (/[a-z]/.test(password)) pool += 26;
@@ -283,8 +303,12 @@ if ($validToken && $_SERVER["REQUEST_METHOD"] === "POST") {
           .replace(/@/g, "a").replace(/\$/g, "s").replace(/[^a-z0-9]/g, "");
         var leetNormalized = normalized.replace(/0/g, "o").replace(/1/g, "i")
           .replace(/3/g, "e").replace(/5/g, "s").replace(/7/g, "t");
+        var tip = "";
         var commonFragments = ["password", "welcome", "qwerty", "admin", "letmein", "sunshine", "iloveyou"];
-        if (commonFragments.some(function (fragment) { return normalized.indexOf(fragment) !== -1; })) score -= 30;
+        if (commonFragments.some(function (fragment) { return normalized.indexOf(fragment) !== -1; })) {
+          score -= 30;
+          tip = "Avoid common words like \"welcome\" or \"password\".";
+        }
 
         var run = 1;
         var longestRun = 1;
@@ -293,19 +317,48 @@ if ($validToken && $_SERVER["REQUEST_METHOD"] === "POST") {
           run = Math.abs(difference) === 1 ? run + 1 : 1;
           longestRun = Math.max(longestRun, run);
         }
-        if (longestRun >= 4) score -= (longestRun - 2) * 5;
+        if (longestRun >= 4) {
+          score -= (longestRun - 2) * 5;
+          if (!tip) tip = "Avoid sequences like 1234 or abcd.";
+        }
         var unique = new Set(chars).size;
-        if (unique < chars.length * 0.6) score -= (chars.length - unique) * 2;
+        if (unique < chars.length * 0.6) {
+          score -= (chars.length - unique) * 2;
+          if (!tip) tip = "Avoid repeating the same characters.";
+        }
         if (COMMON_PASSWORDS.indexOf(normalized) !== -1 || COMMON_PASSWORDS.indexOf(leetNormalized) !== -1) score = 0;
 
         var strength = score < 45 ? "Weak" : (score < 70 ? "Fair" : "Strong");
+        // A password that fails a required rule can never be rated Strong
+        if (strength === "Strong" && passwordError(password) !== "") strength = "Fair";
+        return { strength: strength, tip: tip };
+      }
+
+      // Only a "Strong" password may be saved.
+      function strengthError(password) {
+        var rating = rateStrength(password);
+        if (rating.strength === "Strong") return "";
+        return "Password is too weak. " + (rating.tip || "Make it longer or less predictable.");
+      }
+
+      function updateStrength(password) {
+        var meter = document.getElementById("resetStrength");
+        var bar = document.getElementById("resetStrengthBar");
+        var label = document.getElementById("resetStrengthLabel");
+        if (!password) {
+          meter.classList.add("d-none");
+          return;
+        }
+        var rating = rateStrength(password);
+        var strength = rating.strength;
+        var tip = rating.tip;
         var className = "is-" + strength.toLowerCase();
         var value = strength === "Weak" ? 33 : (strength === "Fair" ? 66 : 100);
         meter.classList.remove("is-weak", "is-fair", "is-strong", "d-none");
         meter.classList.add(className);
         bar.style.width = value + "%";
         bar.setAttribute("aria-valuenow", String(value));
-        label.textContent = "Password strength: " + strength + ".";
+        label.textContent = "Password strength: " + strength + "." + (tip && strength !== "Strong" ? " " + tip : "");
       }
 
       function showPasswordError(input, box, message) {
@@ -316,7 +369,7 @@ if ($validToken && $_SERVER["REQUEST_METHOD"] === "POST") {
       }
 
       function validateNewPassword() {
-        var message = passwordError(resetPassword.value);
+        var message = passwordError(resetPassword.value) || strengthError(resetPassword.value);
         showPasswordError(resetPassword, passwordErrorBox, message);
         return message === "";
       }

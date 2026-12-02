@@ -164,12 +164,16 @@ if ($_SERVER["REQUEST_METHOD"] === "GET" && $action === "list") {
             } else {
                 $user["created_by_label"] = "System Root";
             }
+            // Nobody may deactivate or delete the account they are signed in with.
+            $isSelf = (int) $user["user_id"] === (int) $_SESSION["user_id"];
             // A Manager may not change Admin accounts.
-            $user["can_status"] = $isAdminSession || $user["role_name"] !== "Admin";
+            $user["can_edit"] = $isAdminSession && $user["role_name"] !== "Customer";
+            $user["can_status"] = !$isSelf && ($isAdminSession || $user["role_name"] !== "Admin");
             $isLastActiveAdmin = $user["role_name"] === "Admin"
                 && $user["status"] === "Active"
                 && $activeAdminCount <= 1;
             $user["can_delete"] = $isAdminSession
+                && !$isSelf
                 && !$isLastActiveAdmin
                 && !user_has_protected_records($conn, (int) $user["user_id"]);
             unset($user["created_by_name"], $user["created_by_role"]);
@@ -532,6 +536,15 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && $action === "edit") {
             respond(400, [
                 "success" => false,
                 "message" => "Select a role that exists in the system."
+            ]);
+        }
+
+        // Customers edit their own profile: Admin cannot edit Customer accounts (the Edit button is hidden too).
+        if ($account["role_name"] === "Customer") {
+            $conn->rollback();
+            respond(403, [
+                "success" => false,
+                "message" => "Customer accounts manage their own profile and cannot be edited here."
             ]);
         }
 

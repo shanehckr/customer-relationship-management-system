@@ -22,7 +22,7 @@
 //     (an odd last chart, e.g. the 3rd of 3, is the "1 chart in a row" case)
 //
 // Each Excel sheet, top to bottom:
-//   logo + business name + report title
+//   business name + report title
 //   SUMMARY cards
 //   charts (two per row) with their count tables
 //     - a chart that is ALONE in its row gets its count table on the RIGHT side
@@ -31,14 +31,13 @@
 // If ExcelJS is not loaded, a plain CSV with the same data is downloaded instead.
 //
 // Each PDF page:
-//   first page of a tab        : logo + business name + report title + "Period (Date Added): THIS MONTH", cards, charts, table
+//   first page of a tab        : business name + report title + "Period (Date Added): THIS MONTH", cards, charts, table
 //   footer of EVERY page       : "Generated <date, time> · by <user>"   and   "Page X of Y"
 //
 // Needs from pages.js: crmReportData, crmSum, crmSlug, crmEscape, crmChartHTML,
 //                      crmHChartHTML, CRM_REPORT_COLORS
 
 const CRM_BUSINESS_NAME = "Espinosilla's Kainan";
-const CRM_LOGO = 'icons/espinosillas-logo.svg';   // logo path, relative to Navbar.html
 const CRM_PDF_CSS = 'all-pages-css/download-export.css';
 
 // "Leads by Stage" -> "Stage", "Tickets by Priority" -> "Priority"
@@ -159,22 +158,6 @@ function crmExportReportCSV() {
 }
 
 // EXCEL
-function crmLogoPNG(src, size) {
-  return new Promise(resolve => {
-    const img = new Image();
-    img.onload = () => {
-      try {
-        const c = document.createElement('canvas');
-        c.width = c.height = size;
-        c.getContext('2d').drawImage(img, 0, 0, size, size);
-        resolve(c.toDataURL('image/png'));
-      } catch (err) { resolve(null); }
-    };
-    img.onerror = () => resolve(null);
-    img.src = src;
-  });
-}
-
 // Draws one VERTICAL bar chart on a canvas (same colors / Y axis / value labels as the page) and returns a PNG
 function crmChartPNG(items, w, h) {
   const s = 2, c = document.createElement('canvas');
@@ -428,7 +411,6 @@ function crmChartImage(c, w, h) {
 }
 
 // Builds ONE sheet (one tab) of the workbook.
-// logoId = the id returned by wb.addImage for the logo (or null when the logo could not be loaded)
 // Every Excel table starts with a "#" column (row number), like the Customer Service report.
 // A table that already starts with "#" is left as it is. The footer / amount column move one place to the right.
 function crmNumberedTable(T) {
@@ -442,7 +424,7 @@ function crmNumberedTable(T) {
   };
 }
 
-function crmBuildSheet(wb, d, logoId, usedNames) {
+function crmBuildSheet(wb, d, usedNames) {
   const T = crmNumberedTable(d.table);
   const hasTable = T.headers.length > 0;            // Ticket / Activity tabs have no table
   const ncols = Math.max(6, T.headers.length);      // the sheet is as wide as the table
@@ -464,7 +446,7 @@ function crmBuildSheet(wb, d, logoId, usedNames) {
   const colW = Array.from({ length: ncols }, (_, i) => [6, 34, 26, 24, 24, 18][i] || 20);
   ws.columns = colW.map(width => ({ width }));
 
-  // ---- header: logo + business name + report title ----
+  // ---- header: business name + report title ----
   ws.mergeCells(1, 2, 2, ncols);
   ws.getCell(1, 2).value = CRM_BUSINESS_NAME.toUpperCase();
   ws.getCell(1, 2).font = { name: 'Georgia', size: 24, bold: true, color: { argb: 'FF1A1A1A' } };
@@ -481,24 +463,6 @@ function crmBuildSheet(wb, d, logoId, usedNames) {
   ws.getCell(4, 2).font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FF555555' } };
   ws.getCell(4, 2).alignment = { horizontal: 'center', vertical: 'middle' };
   ws.getRow(4).height = 22;
-
-  if (logoId !== null && logoId !== undefined) {
-    // The business name is centered across columns B..last. Put the logo just to the LEFT of the name
-    // (like the PDF), instead of far left in column A.
-    const LOGO = 92, GAP = 16;
-    const colPx = colW.map(w => Math.round(w * 7 + 5));            // Excel column width -> pixels (approx.)
-    const total = colPx.reduce((s, p) => s + p, 0);
-    const centerX = (colPx[0] + total) / 2;                        // center of the merged title area
-    const nameW = CRM_BUSINESS_NAME.length * 20;                   // approx. width of the 24pt name
-    const x = Math.max(4, centerX - nameW / 2 - GAP - LOGO);       // left edge of the logo
-    let px = x, colIdx = 0;                                        // pixel -> column number (with fraction)
-    while (colIdx < colPx.length - 1 && px >= colPx[colIdx]) { px -= colPx[colIdx]; colIdx++; }
-    // exact position in EMU (1 px = 9525 EMU). A fractional "col" would NOT follow the real column width in ExcelJS.
-    ws.addImage(logoId, {
-      tl: { nativeCol: colIdx, nativeColOff: Math.round(px * 9525), nativeRow: 0, nativeRowOff: Math.round(8 * 9525) },
-      ext: { width: LOGO, height: LOGO }
-    });
-  }
 
   let r = 5;
   const heading = text => {
@@ -697,12 +661,8 @@ async function crmExportReportExcel() {
   const list = crmAllReports();
   const wb = new ExcelJS.Workbook();
 
-  // the logo is loaded once and reused on every sheet
-  const logo = await crmLogoPNG(new URL(CRM_LOGO, document.baseURI).href, 256);
-  const logoId = logo ? wb.addImage({ base64: logo, extension: 'png' }) : null;
-
   const used = {};
-  list.forEach(d => crmBuildSheet(wb, d, logoId, used));   // one sheet per tab
+  list.forEach(d => crmBuildSheet(wb, d, used));   // one sheet per tab
 
   const buf = await wb.xlsx.writeBuffer();
   crmSaveBlob(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), crmFileName(crmPackName(list), 'xlsx'));
@@ -826,7 +786,7 @@ function crmPdfPerfHTML(d, after) {
 }
 
 // HTML of ONE tab (one block of the PDF)
-function crmPdfSection(d, logo) {
+function crmPdfSection(d) {
   const T = d.table, e = crmEscape;
   const hasTable = T.headers.length > 0;
 
@@ -879,7 +839,7 @@ function crmPdfSection(d, logo) {
   return '<table class="page sec">' +
     '<thead><tr><td><div class="gap"></div></td></tr></thead>' +
     '<tbody><tr><td><div class="fit" data-fit="' + (!hasTable || T.rows.length <= 14 ? 1 : 0) + '">' +
-      '<div class="brand"><img src="' + e(logo) + '" alt=""><h1>' + e(CRM_BUSINESS_NAME) + '</h1></div>' +
+      '<div class="brand"><h1>' + e(CRM_BUSINESS_NAME) + '</h1></div>' +
       '<h2>' + e(d.title) + '</h2>' +
       '<p class="period">' + e(crmPeriodLabel(d)) + ': <b>' + e(d.range) + '</b></p>' +
       crmPdfStatsHTML(d.stats) +
@@ -918,7 +878,6 @@ async function crmLoadPdfStylesheet(generated) {
 }
 async function crmDownloadReportPDF() {
   const list = crmAllReports(), e = crmEscape;
-  const logo = new URL(CRM_LOGO, document.baseURI).href;
   const first = list[0];
   // each tab sizes its own summary cards (max 4 per row) so they always fill the full width
   const maxStats = Math.max(1, ...list.map(d => d.stats.length));
@@ -937,7 +896,7 @@ async function crmDownloadReportPDF() {
   const title = crmFileName(crmPackName(list), 'pdf').replace(/\.pdf$/, '');
 
   const html = '<!DOCTYPE html><html><head><meta charset="utf-8"><title>' + e(title) + '</title><style>' + pdfCss + CRM_PDF_EXTRA_CSS + '</style></head><body style="--stat-cols:' + statCols + '">' +
-    list.map(d => crmPdfSection(d, logo)).join('') +
+    list.map(d => crmPdfSection(d)).join('') +
     '</body></html>';
 
   crmPrintHTML(html, title);

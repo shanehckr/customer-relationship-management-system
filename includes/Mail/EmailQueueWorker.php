@@ -47,7 +47,7 @@ final class EmailQueueWorker
                 $sql .= ' AND notification_id > ?';
                 $params[] = $afterNotificationId;
             }
-            $sql .= ' ORDER BY created_at, notification_id LIMIT 1 FOR UPDATE SKIP LOCKED';
+            $sql .= ' ORDER BY created_at, notification_id LIMIT 1 FOR UPDATE';
             $statement = $this->db->prepare($sql);
             $statement->execute($params);
             $record = $statement->fetch();

@@ -165,6 +165,7 @@ function shapeLead(array $r): array {
         'package'        => $r['package'] ?? '',
         'dishes'         => !empty($r['dishes']) ? (json_decode($r['dishes'], true) ?: []) : [],
         'customer_notes' => $r['notes'] ?? '',
+        'decline_reason' => (string)($r['decline_reason'] ?? ''),   // why it was closed: the customer's reason, or the automatic deadline note
         'stage'          => $r['stage'],
         'status'         => inquiryGeneralStatus((string)$r['stage']),
         'inquiry_status' => inquiryGeneralStatus((string)$r['stage']),
@@ -303,6 +304,8 @@ function enrichLeads(AppDatabase $db, string $crmDb, array $rows): array {
         $hasBooking = isset($bookingLeads[(int)($r['lead_id'] ?? $r['id'] ?? 0)]);
         $s['status'] = inquiryGeneralStatus((string)($r['stage'] ?? ''), $hasBooking);
         $s['inquiry_status'] = $s['status'];
+        // Keep the detailed label in step with the booking: a converted inquiry is "Booking Confirmed", not "Under Review".
+        $s['workflow_label'] = inquiryWorkflowLabel((string)($r['stage'] ?? ''), null, $hasBooking);
         $c = $customers[(int)($r['customer_id'] ?? 0)] ?? [];
         $email = firstOf($c, ['email', 'email_address']) ?: ($s['customer_email'] ?? '');
         $s['customer_email'] = $email;
