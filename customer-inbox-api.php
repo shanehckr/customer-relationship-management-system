@@ -113,8 +113,8 @@ function saveTicketAttachments(): array {
         'image/jpeg' => ['extensions' => ['jpg', 'jpeg'], 'size' => 25 * 1048576, 'kind' => 'IMAGE'],
         'image/png' => ['extensions' => ['png'], 'size' => 25 * 1048576, 'kind' => 'IMAGE'],
         'image/webp' => ['extensions' => ['webp'], 'size' => 25 * 1048576, 'kind' => 'IMAGE'],
-        'video/mp4' => ['extensions' => ['mp4'], 'size' => 50 * 1048576, 'kind' => 'VIDEO'],
-        'video/webm' => ['extensions' => ['webm'], 'size' => 50 * 1048576, 'kind' => 'VIDEO'],
+        'video/mp4' => ['extensions' => ['mp4'], 'size' => 25 * 1048576, 'kind' => 'VIDEO'],
+        'video/webm' => ['extensions' => ['webm'], 'size' => 25 * 1048576, 'kind' => 'VIDEO'],
     ];
     $valid = [];
     foreach ($indexes as $i) {
@@ -125,7 +125,7 @@ function saveTicketAttachments(): array {
         $ext = strtolower(pathinfo((string)$files['name'][$i], PATHINFO_EXTENSION));
         if (!isset($rules[$mime]) || !in_array($ext, $rules[$mime]['extensions'], true)) fail('Only valid JPG, PNG, WebP, MP4, and WebM attachments are allowed.');
         $size = (int)$files['size'][$i];
-        if ($size < 1 || $size > $rules[$mime]['size']) fail($rules[$mime]['kind'] === 'VIDEO' ? 'Each video must be 50 MB or smaller.' : 'Each image must be 25 MB or smaller.');
+        if ($size < 1 || $size > $rules[$mime]['size']) fail('Each attachment must be 25 MB or smaller.');
         if ($rules[$mime]['kind'] === 'IMAGE' && @getimagesize($tmp) === false) fail('An image attachment is invalid.');
         if ($mime === 'video/mp4') {
             $header = file_get_contents($tmp, false, null, 0, 12);
@@ -266,6 +266,7 @@ switch ($action) {
         // "Messages" shows INQUIRY conversations only. A conversation exists once the customer has submitted an
         // inquiry (see inbox-link.php). Support-ticket conversations belong to "My Concerns" / Customer Service Staff.
         $st = $db->prepare("SELECT c.id, c.title, c.reference, c.status, c.updated_at,
+                COALESCE((SELECT MAX(m.created_at) FROM cib_messages m WHERE m.conversation_id = c.id), c.created_at) AS last_message_at,
                 (SELECT message FROM cib_messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_message,
                 (SELECT sender_id FROM cib_messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_sender_id,
                 (SELECT attachments FROM cib_messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_attachments,
@@ -273,7 +274,7 @@ switch ($action) {
                     AND m.created_at > COALESCE(c.customer_read_at, '1970-01-01 00:00:00')) AS unread
             FROM cib_conversations c WHERE c.customer_id = ?
               AND c.status <> 'Support' AND NOT EXISTS (SELECT 1 FROM cib_tickets tk WHERE tk.conversation_id = c.id)
-            ORDER BY c.updated_at DESC, c.id DESC");
+            ORDER BY last_message_at DESC, c.id DESC");
         $st->execute([$customerId]);
         $rows = array_map(function ($r) use ($customerId) {
             if ((string)$r['last_message'] === '' && !empty($r['last_attachments'])) $r['last_message'] = 'Sent an attachment';
@@ -281,6 +282,8 @@ switch ($action) {
             unset($r['last_sender_id']);
             unset($r['last_attachments']);
             $r['unread'] = (int)$r['unread'];
+            $r['last_message_at'] = str_replace(' ', 'T', (string)$r['last_message_at']);
+            $r['updated_at'] = $r['last_message_at'];   // the list time is always the last message, even with an older cached script
             $r['last_message'] = customerHideQuoteCode(str_replace('**', '', (string)$r['last_message']));   // list preview: no raw ** markers, no QT codes
             // Customers see the event name only: drop "(INQ-0017)" / "BK-0016" style reference codes.
             $r['title'] = trim(preg_replace('/\s*[\(\[]?\s*\b(?:INQ|BK)-[A-Za-z0-9-]+\s*[\)\]]?/i', '', (string)$r['title'])) ?: 'Conversation';
@@ -295,7 +298,7 @@ switch ($action) {
         $conv = ownConversation($db, $customerId, $_GET['conversation_id'] ?? 0);
         $st = $db->prepare('SELECT * FROM cib_messages WHERE conversation_id = ? ORDER BY id ASC');
         $st->execute([$conv['id']]);
-        $db->prepare('UPDATE cib_conversations SET customer_read_at = ? WHERE id = ?')->execute([now(), $conv['id']]);
+        $db->prepare('UPDATE cib_conversations SET customer_read_at = ?, updated_at = updated_at WHERE id = ?')->execute([now(), $conv['id']]);
         $rows = $st->fetchAll();
         $qmap = quotesForMessages($db, $rows, true);          // Draft versions are never shown to customers
         $pmap = paymentRequestsForMessages($db, $rows, true);   // "Pay Now" cards
@@ -339,6 +342,7 @@ switch ($action) {
 
     case 'list_tickets': {
         $st = $db->prepare("SELECT t.id, t.ticket_number, t.subject, t.status, t.conversation_id, t.created_at, t.updated_at,
+                COALESCE((SELECT MAX(m.created_at) FROM cib_ticket_messages m WHERE m.ticket_id = t.id), t.created_at) AS last_message_at,
                 (SELECT message FROM cib_ticket_messages m WHERE m.ticket_id = t.id ORDER BY m.id DESC LIMIT 1) AS last_message,
                 " . ($ticketSenderIdAvailable
                     ? "(SELECT sender_id FROM cib_ticket_messages m WHERE m.ticket_id = t.id ORDER BY m.id DESC LIMIT 1)"
@@ -346,7 +350,7 @@ switch ($action) {
                 (SELECT attachments FROM cib_ticket_messages m WHERE m.ticket_id = t.id ORDER BY m.id DESC LIMIT 1) AS last_attachments,
                 (SELECT COUNT(*) FROM cib_ticket_messages m WHERE m.ticket_id = t.id AND m.sender_type <> 'customer'
                     AND m.created_at > COALESCE(t.customer_read_at, '1970-01-01 00:00:00')) AS unread
-            FROM cib_tickets t WHERE t.customer_id = ? ORDER BY t.updated_at DESC, t.id DESC");
+            FROM cib_tickets t WHERE t.customer_id = ? ORDER BY last_message_at DESC, t.id DESC");
         $st->execute([$customerId]);
         $rows = array_map(function ($r) use ($customerId) {
             if ((string)$r['last_message'] === '' && !empty($r['last_attachments'])) $r['last_message'] = 'Sent an attachment';
@@ -354,6 +358,8 @@ switch ($action) {
             unset($r['last_sender_id']);
             unset($r['last_attachments']);
             $r['unread'] = (int)$r['unread'];
+            $r['last_message_at'] = str_replace(' ', 'T', (string)$r['last_message_at']);
+            $r['updated_at'] = $r['last_message_at'];   // the list time is always the last message, even with an older cached script
             return $r;
         }, $st->fetchAll());
         out(['success' => true, 'tickets' => $rows]);
@@ -363,7 +369,7 @@ switch ($action) {
         $ticket = ownTicket($db, $customerId, $_GET['ticket_id'] ?? 0);
         $st = $db->prepare('SELECT * FROM cib_ticket_messages WHERE ticket_id = ? ORDER BY id ASC');
         $st->execute([$ticket['id']]);
-        $db->prepare('UPDATE cib_tickets SET customer_read_at = ? WHERE id = ?')->execute([now(), $ticket['id']]);
+        $db->prepare('UPDATE cib_tickets SET customer_read_at = ?, updated_at = updated_at WHERE id = ?')->execute([now(), $ticket['id']]);
         $messages = array_map('shapeMessage', $st->fetchAll());
         foreach ($messages as &$message) $message['attachments'] = ticketAttachmentView((array)($message['attachments'] ?? []), (int)$ticket['id']);
         unset($message);
@@ -396,7 +402,7 @@ switch ($action) {
     case 'create_ticket': {
         if (!$isPost) fail('POST required.', 405);
         $postLimit = ticketPostMaxBytes((string)ini_get('post_max_size'));
-        if ($postLimit > 0 && (int)($_SERVER['CONTENT_LENGTH'] ?? 0) > $postLimit) fail('The attachments exceed the server request limit.', 413);
+        if ($postLimit > 0 && (int)($_SERVER['CONTENT_LENGTH'] ?? 0) > $postLimit) fail('The attachments are too large to upload. Each attachment must be 25 MB or smaller; try fewer or smaller files.', 413);
         $subject = trim((string)($_POST['subject'] ?? ''));
         $description = trim((string)($_POST['description'] ?? ''));
         if ($subject === '' || $description === '') fail('Subject and concern details are required.');

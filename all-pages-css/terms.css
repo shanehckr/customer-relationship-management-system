@@ -13,17 +13,16 @@
   --note-bg: #fff6d6;
   --note-text: #7a5b00;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --accent-text: #3ddc97;
-    --bg: #08140f;
-    --card: #0d221b;
-    --text: #b9cbc2;
-    --heading: #f1f7f4;
-    --border: rgba(255, 255, 255, 0.12);
-    --note-bg: rgba(255, 214, 90, 0.16);
-    --note-text: #f3d77a;
-  }
+/* dark colors follow the app's light/dark choice (html.dark-mode), not the device setting */
+html.dark-mode {
+  --accent-text: #3ddc97;
+  --bg: #08140f;
+  --card: #0d221b;
+  --text: #b9cbc2;
+  --heading: #f1f7f4;
+  --border: rgba(255, 255, 255, 0.12);
+  --note-bg: rgba(255, 214, 90, 0.16);
+  --note-text: #f3d77a;
 }
 * { box-sizing: border-box; }
 html { scroll-behavior: smooth; }
@@ -63,6 +62,7 @@ h3 { margin: 26px 0 6px; font-size: 1.05rem; color: var(--heading); }
 p { margin: 0 0 12px; }
 ul { margin: 0 0 12px; padding-left: 22px; }
 li { margin-bottom: 6px; }
+li > p, li > div { margin: 0; }
 a { color: var(--accent-text); }
 .toc {
   display: inline-flex; gap: 4px; padding: 4px; margin-bottom: 22px;
@@ -99,3 +99,75 @@ hr { border: 0; border-top: 1px solid var(--border); margin: 20px 0; }
   .top { grid-template-columns: 1fr; gap: 12px; }
   .brand { grid-column: 1; grid-row: 2; font-size: 1.2rem; }
 }
+
+/* text size chosen in the Settings editor, fs-NN = NN px (same class names as all-pages.css) */
+.fs-8 { font-size: 8px; }
+.fs-9 { font-size: 9px; }
+.fs-10 { font-size: 10px; }
+.fs-11 { font-size: 11px; }
+.fs-12 { font-size: 12px; }
+.fs-13 { font-size: 13px; }
+.fs-14 { font-size: 14px; }
+.fs-15 { font-size: 15px; }
+.fs-16 { font-size: 16px; }
+.fs-17 { font-size: 17px; }
+.fs-18 { font-size: 18px; }
+.fs-19 { font-size: 19px; }
+.fs-20 { font-size: 20px; }
+.fs-21 { font-size: 21px; }
+.fs-22 { font-size: 22px; }
+.fs-23 { font-size: 23px; }
+.fs-24 { font-size: 24px; }
+.fs-25 { font-size: 25px; }
+.fs-26 { font-size: 26px; }
+.fs-27 { font-size: 27px; }
+.fs-28 { font-size: 28px; }
+.fs-29 { font-size: 29px; }
+.fs-30 { font-size: 30px; }
+.fs-31 { font-size: 31px; }
+.fs-32 { font-size: 32px; }
+.fs-33 { font-size: 33px; }
+.fs-34 { font-size: 34px; }
+.fs-35 { font-size: 35px; }
+.fs-36 { font-size: 36px; }
+.fs-37 { font-size: 37px; }
+.fs-38 { font-size: 38px; }
+.fs-39 { font-size: 39px; }
+.fs-40 { font-size: 40px; }
+.fs-41 { font-size: 41px; }
+.fs-42 { font-size: 42px; }
+.fs-43 { font-size: 43px; }
+.fs-44 { font-size: 44px; }
+.fs-45 { font-size: 45px; }
+.fs-46 { font-size: 46px; }
+.fs-47 { font-size: 47px; }
+.fs-48 { font-size: 48px; }
+.fs-49 { font-size: 49px; }
+.fs-50 { font-size: 50px; }
+.fs-51 { font-size: 51px; }
+.fs-52 { font-size: 52px; }
+.fs-53 { font-size: 53px; }
+.fs-54 { font-size: 54px; }
+.fs-55 { font-size: 55px; }
+.fs-56 { font-size: 56px; }
+.fs-57 { font-size: 57px; }
+.fs-58 { font-size: 58px; }
+.fs-59 { font-size: 59px; }
+.fs-60 { font-size: 60px; }
+.fs-61 { font-size: 61px; }
+.fs-62 { font-size: 62px; }
+.fs-63 { font-size: 63px; }
+.fs-64 { font-size: 64px; }
+.fs-65 { font-size: 65px; }
+.fs-66 { font-size: 66px; }
+.fs-67 { font-size: 67px; }
+.fs-68 { font-size: 68px; }
+.fs-69 { font-size: 69px; }
+.fs-70 { font-size: 70px; }
+.fs-71 { font-size: 71px; }
+.fs-72 { font-size: 72px; }
+
+/* text alignment chosen in the Settings editor (same class names as all-pages.css) */
+.ta-center { text-align: center; }
+.ta-right { text-align: right; }
+.ta-justify { text-align: justify; }

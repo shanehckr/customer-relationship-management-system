@@ -293,7 +293,7 @@ switch ($action) {
             return $s;
         }, $rows);
         // Mark customer messages as read.
-        $db->prepare('UPDATE cib_conversations SET sales_read_at = ? WHERE id = ?')->execute([now(), $conv['id']]);
+        $db->prepare('UPDATE cib_conversations SET sales_read_at = ?, updated_at = updated_at WHERE id = ?')->execute([now(), $conv['id']]);
         $conv['unread'] = 0;
         out(['success' => true, 'conversation' => $conv, 'messages' => $messages]);
     }

@@ -12,6 +12,7 @@ declare(strict_types=1);
  *   POST ?action=photo_upload    -> photo   (jpg / png / webp, max 2 MB)
  *   POST ?action=photo_remove
  *   POST ?action=change_password -> current_password, new_password, confirm_password
+ *   POST ?action=delete_account  -> password, confirm ("DELETE")   (blocks on active inquiries / unpaid balances, anonymizes the row, then logs the customer out)
  *
  * Every POST must send the csrf_token from "get" in the X-CSRF-Token header.
  * A customer can only ever read or change their OWN row: the id always comes from the session.
@@ -77,12 +78,13 @@ try {
 
 function loadUser(mysqli $conn, int $id): array
 {
-    $st = $conn->prepare("SELECT user_id, full_name, username, email, phone, photo_path, password_hash FROM users WHERE user_id = ? LIMIT 1");
+    $st = $conn->prepare("SELECT user_id, full_name, username, email, phone, photo_path, password_hash, deleted_at FROM users WHERE user_id = ? LIMIT 1");
     $st->bind_param("i", $id);
     $st->execute();
     $row = $st->get_result()->fetch_assoc();
     $st->close();
     if (!$row) respond(404, ["success" => false, "message" => "Account not found."]);
+    if ($row["deleted_at"] !== null) respond(401, ["success" => false, "message" => "Please log in again."]);
     return $row;
 }
 
@@ -337,6 +339,143 @@ if ($action === "change_password") {
     $st->close();
     session_regenerate_id(true);
     respond(200, ["success" => true, "message" => "Your password was updated."]);
+}
+
+if ($action === "delete_account") {
+    requirePost();
+    mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);   // SQL problems become exceptions -> nothing gets deleted
+    $u = loadUser($conn, $userId);
+
+    if (!password_verify((string) ($_POST["password"] ?? ""), (string) $u["password_hash"])) {
+        respond(422, ["success" => false, "field" => "delete_password", "message" => "Your password is not correct."]);
+    }
+    if (trim((string) ($_POST["confirm"] ?? "")) !== "DELETE") {
+        respond(422, ["success" => false, "field" => "confirm", "message" => "Type DELETE to confirm."]);
+    }
+
+    /* ======================= What blocks a deletion =======================
+       Each query gets the customer's user_id for its single "?" and must return a column named  ref
+       (what to show the customer). ANY row returned blocks the deletion.
+       Column names below were checked against your bookings table (bookings.customer_id, booking_status,
+       booking_reference, remaining_balance). If a query ever has a wrong name, the account is NOT deleted
+       and the exact SQL error is written to the PHP error log. */
+    $BLOCKERS = [
+        [
+            // booking_status enum is ('Confirmed','Completed','Cancelled'): Confirmed = still ongoing
+            "message" => "You still have an ongoing booking",
+            "hint"    => "Wait until it is completed, or cancel it first.",
+            "sql"     => "SELECT b.booking_reference AS ref
+                          FROM bookings b
+                          WHERE b.customer_id = ?
+                            AND b.booking_status NOT IN ('Completed','Cancelled')",
+        ],
+        [
+            // any booking that is not cancelled and still has money owed (even if the event already happened)
+            "message" => "You still have an unpaid balance",
+            "hint"    => "Please settle it first, or ask us to cancel the booking.",
+            "sql"     => "SELECT CONCAT(b.booking_reference, ' (balance ', FORMAT(b.remaining_balance, 2), ')') AS ref
+                          FROM bookings b
+                          WHERE b.customer_id = ?
+                            AND b.booking_status <> 'Cancelled'
+                            AND COALESCE(b.remaining_balance, 0) > 0",
+        ],
+        [
+            // An inquiry (leads row) is "open" until it is declined or turns into a booking
+            // (once it is a booking, the two booking checks above take over).
+            "message" => "You still have an open inquiry",
+            "hint"    => "Wait until it is answered, or cancel it first.",
+            "sql"     => "SELECT COALESCE(NULLIF(l.inquiry_reference, ''), l.inquiry_ref, CONCAT('lead ', l.lead_id)) AS ref
+                          FROM leads l
+                          WHERE l.customer_id = ?
+                            AND l.declined_at IS NULL
+                            AND LOWER(TRIM(COALESCE(l.stage, ''))) NOT IN ('declined','cancelled','canceled','rejected','closed','lost')
+                            AND NOT EXISTS (SELECT 1 FROM bookings bk WHERE bk.lead_id = l.lead_id)",
+        ],
+    ];
+    /* ======================================================================= */
+
+    $oldPhoto = $u["photo_path"] ?? null;
+    $oldEmail = (string) $u["email"];
+    $anonName = "Deleted customer";
+    $anonUser = "deleted-" . $userId;
+    $anonMail = "deleted-" . $userId . "@deleted.invalid";
+    $randHash = password_hash(bin2hex(random_bytes(24)), PASSWORD_DEFAULT);
+
+    // Check and scrub inside ONE transaction, with the customer's row locked, so nothing slips in between.
+    $conn->begin_transaction();
+    try {
+        $st = $conn->prepare("SELECT user_id FROM users WHERE user_id = ? AND deleted_at IS NULL FOR UPDATE");
+        $st->bind_param("i", $userId);
+        $st->execute();
+        $stillThere = $st->get_result()->fetch_assoc();
+        $st->close();
+        if (!$stillThere) {
+            $conn->rollback();
+            respond(401, ["success" => false, "message" => "This account is already deleted."]);
+        }
+
+        $problems = [];
+        foreach ($BLOCKERS as $b) {
+            $st = $conn->prepare($b["sql"]);
+            $st->bind_param("i", $userId);
+            $st->execute();
+            $rows = $st->get_result()->fetch_all(MYSQLI_ASSOC);
+            $st->close();
+            if ($rows) {
+                $refs = array_map(fn($r) => (string) $r["ref"], $rows);
+                $shown = implode(", ", array_slice($refs, 0, 3)) . (count($refs) > 3 ? " and " . (count($refs) - 3) . " more" : "");
+                $problems[] = $b["message"] . " (" . $shown . "). " . $b["hint"];
+            }
+        }
+        if ($problems) {
+            $conn->rollback();
+            respond(409, ["success" => false, "message" => "Your account cannot be deleted yet. " . implode(" ", $problems)]);
+        }
+
+        // Keep the row (inquiries, payments and invoices still point to it) but remove everything personal.
+        $st = $conn->prepare(
+            "UPDATE users SET full_name = ?, username = ?, email = ?, phone = NULL, contact_number = NULL,
+                    photo_path = NULL, password_hash = ?, deleted_at = NOW() WHERE user_id = ?"
+        );
+        $st->bind_param("ssssi", $anonName, $anonUser, $anonMail, $randHash, $userId);
+        $st->execute();
+        $st->close();
+
+        $conn->commit();
+    } catch (Throwable $e) {
+        try { $conn->rollback(); } catch (Throwable $ignore) { /* nothing to roll back */ }
+        error_log("customer-account-api delete_account (nothing was deleted): " . $e->getMessage());
+        respond(500, ["success" => false, "message" => "We could not safely check your account, so it was not deleted. Please contact us."]);
+    }
+
+    // Best-effort cleanup of personal data kept in other tables. EDIT ME to match your tables; failures are only logged.
+    $CLEANUP = [
+        ["UPDATE leads SET customer_name = 'Deleted customer', customer_email = '' WHERE customer_id = ?", "i", [$userId]],
+        ["UPDATE login_attempts SET email_attempted = 'deleted', ip_address = '' WHERE user_id = ? OR email_attempted = ?", "is", [$userId, $oldEmail]],
+        ["DELETE FROM password_resets WHERE email = ?",    "s", [$oldEmail]],
+        ["DELETE FROM signup_email_otps WHERE email = ?",  "s", [$oldEmail]],
+    ];
+    foreach ($CLEANUP as [$sql, $types, $params]) {
+        try {
+            $st = $conn->prepare($sql);
+            $st->bind_param($types, ...$params);
+            $st->execute();
+            $st->close();
+        } catch (Throwable $e) {
+            error_log("customer-account-api cleanup skipped: " . $e->getMessage());
+        }
+    }
+    deleteOldPhoto($oldPhoto);
+
+    // Log them out completely.
+    $_SESSION = [];
+    if (ini_get("session.use_cookies")) {
+        $p = session_get_cookie_params();
+        setcookie(session_name(), "", time() - 42000, $p["path"], $p["domain"], (bool) $p["secure"], (bool) $p["httponly"]);
+    }
+    session_destroy();
+
+    respond(200, ["success" => true, "message" => "Your account was deleted."]);
 }
 
 respond(400, ["success" => false, "message" => "Unknown action."]);

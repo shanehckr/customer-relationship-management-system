@@ -5,6 +5,9 @@
  *   POST ?action=create  -> saves the inquiry as an UNASSIGNED lead, so it shows up in Sales > Available Inquiries.
  *   POST ?action=quotation_respond -> quotation_id, decision = accept | decline | change (the customer answers a quotation;
  *                                     'change' = request changes, allowed while Sent or Accepted-but-unpaid, reason required)
+ *                                     'decline' closes the inquiry as Declined.
+ *   POST ?action=cancel  -> inquiry_ref, reason (optional): the customer cancels her own inquiry BEFORE any quotation was sent
+ *                           (closes it as Cancelled). Once a quotation was sent she declines it instead (Declined).
  */
 // Shared session setup: secure cookie settings + 30-minute inactivity timeout (replies 401 "session_expired" as JSON).
 define('SESSION_API', true);
@@ -222,7 +225,7 @@ if ($action === 'create') {
             if ($tierName !== null && $tierName !== '') {
                 $tierLookup->execute([$menuId, $tierName]);
                 $officialTier = $tierLookup->fetch(PDO::FETCH_ASSOC);
-                if (!$officialTier || $official['category'] === 'Bilao') fail('One of the selected portion prices has changed. Refresh the menu and try again.');
+                if (!$officialTier) fail('One of the selected portion prices has changed. Refresh the menu and try again.');
                 $tierId = (int)$officialTier['tier_id'];
                 $tierName = (string)$officialTier['tier_name'];
                 $unitPrice = (float)$officialTier['price'];
@@ -230,7 +233,10 @@ if ($action === 'create') {
                 if ($official['category'] !== 'Bilao' || $official['base_price'] === null) fail('Choose a valid serving size for ' . $official['item_name'] . '.');
                 $unitPrice = (float)$official['base_price'];
             }
-            $snapshot = (string)$official['item_name'] . ($tierName ? ' - ' . $tierName . ' (' . '₱' . number_format($unitPrice, 2) . ')' : ' (' . '₱' . number_format($unitPrice, 2) . ')');
+            // "NAME - TIER (price) x2": keep the " x2", because My Inquiries and the sales quotation read the quantity from this line
+            // (a dish without sizes needs the empty " - " so the quantity can still be read)
+            $snapshot = (string)$official['item_name'] . ($tierName ? ' - ' . $tierName : ($quantity > 1 ? ' - ' : ''))
+                . ' (' . '₱' . number_format($unitPrice, 2) . ')' . ($quantity > 1 ? ' x' . $quantity : '');
             $dishes[$index] = $snapshot;
             $itemInsert->execute([$leadId, $menuId, $tierId, mb_substr((string)$official['item_name'], 0, 150), $tierName, $quantity, $unitPrice]);
         }
@@ -288,7 +294,7 @@ if ($action === 'create') {
 /** 1 Submitted, 2 Under review, 3 Quotation sent, 4 Quotation accepted, 5 Deposit verified, 6 Booking confirmed. */
 function inquiryProgressStep(string $stage, ?array $quote): int {
     if ($quote && $quote['status'] === 'Accepted') return 4;
-    if ($stage === 'Cancelled' && $quote && ($quote['status'] ?? '') === 'Declined') return 3;
+    if (in_array($stage, ['Cancelled', 'Declined'], true) && $quote && ($quote['status'] ?? '') === 'Declined') return 3;
     if ($stage === 'Quotation Sent' || $stage === 'Negotiation') return 3;
     if ($stage === 'New Inquiry') return 1;
     return 2;
@@ -329,7 +335,13 @@ if ($action === 'quotation_respond') {
         $db->prepare('UPDATE quotations SET status = ?, responded_at = ? WHERE quotation_id = ?')->execute([$newStatus, now(), $q['quotation_id']]);
         syncNormalizedQuotationVersion($db, (int)$q['quotation_id']);
         if ($decision === 'change') $db->prepare("UPDATE leads SET stage = 'Negotiation' WHERE `$LEAD_PK` = ?")->execute([$iid]);
-        elseif ($decision === 'decline') $db->prepare("UPDATE leads SET stage = 'Cancelled', declined_at = ? WHERE `$LEAD_PK` = ?")->execute([now(), $iid]);
+        elseif ($decision === 'decline') $db->prepare("UPDATE leads SET stage = 'Declined', declined_at = ? WHERE `$LEAD_PK` = ?")->execute([now(), $iid]);   // a declined quotation closes the inquiry as Declined
+
+        // keep the customer's reason on the inquiry itself so Sales Staff / Manager see it in the detail page (column: leads.decline_reason)
+        if ($decision === 'decline' && $reason !== '') {
+            try { $db->prepare("UPDATE leads SET decline_reason = ? WHERE `$LEAD_PK` = ?")->execute([mb_substr($reason, 0, 500), $iid]); }
+            catch (Throwable $e) { error_log('customer-inquiries-api: decline_reason not saved (run the ALTER TABLE): ' . $e->getMessage()); }
+        }
 
         $ref = '**' . (trim((string)($q['lead_event_name'] ?? '')) !== '' ? $q['lead_event_name'] : 'my event') . '**';   // the event name replaces the QT-0000 (v1) label
         if ($decision === 'accept') {
@@ -411,6 +423,69 @@ if ($action === 'quotation_respond') {
              : ($decision === 'change'
                  ? 'Change request sent. The catering team will send you a revised quotation.'
                  : 'Quotation declined. The catering team will be notified.')]);
+}
+
+/* The customer cancels her own inquiry. Only allowed while NO quotation has been sent by Sales Staff (and no booking exists).
+   After a quotation was sent she answers it with Decline instead, which closes the inquiry as Declined. */
+if ($action === 'cancel') {
+    if ($_SERVER['REQUEST_METHOD'] !== 'POST') fail('POST required.', 405);
+    $token = $_SERVER['HTTP_X_CSRF_TOKEN'] ?? ($_POST['csrf_token'] ?? '');
+    if (empty($_SESSION['csrf_token']) || !hash_equals($_SESSION['csrf_token'], (string)$token)) fail('Session expired. Refresh and try again.', 403);
+    $cancelId = leadIdFromRef((string)($_POST['inquiry_ref'] ?? ''));
+    $reason = trim((string)($_POST['reason'] ?? ''));
+    if (!$cancelId) fail('Inquiry not found.', 404);
+
+    $db->beginTransaction();
+    try {
+        // the inquiry must belong to THIS customer
+        $st = $db->prepare("SELECT `$LEAD_PK` AS lead_pk, stage, event_name, assigned_staff_id FROM leads WHERE `$LEAD_PK` = ? AND customer_id = ? FOR UPDATE");
+        $st->execute([$cancelId, $customerId]);
+        $lead = $st->fetch();
+        if (!$lead) { $db->rollBack(); fail('Inquiry not found.', 404); }
+        if (in_array((string)$lead['stage'], ['Cancelled', 'Declined', 'Completed'], true)) { $db->rollBack(); fail('This inquiry is already closed.', 409); }
+        if (!in_array((string)$lead['stage'], [STAGE_NEW, STAGE_PROGRESS], true)) { $db->rollBack(); fail('A quotation was already sent for this inquiry. Please decline the quotation instead.', 409); }
+
+        // no quotation that Sales Staff already sent (drafts are not visible to the customer, so they do not count)
+        $qs = $db->prepare("SELECT 1 AS found FROM quotations WHERE inquiry_id = ? AND LOWER(status) NOT LIKE '%draft%' LIMIT 1");
+        $qs->execute([$cancelId]);
+        if ($qs->fetch()) { $db->rollBack(); fail('A quotation was already sent for this inquiry. Please decline the quotation instead.', 409); }
+
+        // and it must not already be a booking
+        $bk = $db->prepare("SELECT 1 AS found FROM bookings WHERE inquiry_id = ? LIMIT 1");
+        $bk->execute([$cancelId]);
+        if ($bk->fetch()) { $db->rollBack(); fail('This inquiry is already a confirmed booking.', 409); }
+
+        $db->prepare("UPDATE leads SET stage = 'Cancelled', declined_at = ? WHERE `$LEAD_PK` = ?")->execute([now(), $cancelId]);
+        if ($reason !== '') {
+            try { $db->prepare("UPDATE leads SET decline_reason = ? WHERE `$LEAD_PK` = ?")->execute([mb_substr($reason, 0, 500), $cancelId]); }
+            catch (Throwable $e) { error_log('customer-inquiries-api: decline_reason not saved: ' . $e->getMessage()); }
+        }
+
+        // if a chat was already opened (staff accepted it), tell the team there too
+        $cv = $db->prepare("SELECT id FROM `$DB_CRM`.cib_conversations WHERE inquiry_id = ? LIMIT 1");
+        $cv->execute([$cancelId]);
+        if ($conv = $cv->fetch()) {
+            $evLabel = '**' . (trim((string)($lead['event_name'] ?? '')) !== '' ? $lead['event_name'] : 'my event') . '**';
+            $text = 'I am cancelling my inquiry for ' . $evLabel . '.' . ($reason !== '' ? ' Reason: ' . mb_substr($reason, 0, 500) : '');
+            $db->prepare("INSERT INTO `$DB_CRM`.cib_messages (conversation_id, sender_type, sender_name, message, attachments, created_at) VALUES (?,?,?,?,NULL,?)")
+               ->execute([$conv['id'], 'customer', 'You', $text, now()]);
+            $db->prepare("UPDATE `$DB_CRM`.cib_conversations SET updated_at = ? WHERE id = ?")->execute([now(), $conv['id']]);
+        }
+        $db->commit();
+    } catch (Throwable $e) {
+        if ($db->inTransaction()) $db->rollBack();
+        throw $e;
+    }
+    // Bell: the Sales Staff who handles this inquiry (+ Admin / Manager) hears that the customer cancelled.
+    $nfEvent = trim((string)($lead['event_name'] ?? '')) !== '' ? $lead['event_name'] : 'an event';
+    notifySend($db, [
+        'type' => 'lead', 'kind' => 'inquiry', 'ref' => 'INQ-' . str_pad((string)$cancelId, 4, '0', STR_PAD_LEFT),
+        'title' => 'Inquiry cancelled',
+        'message' => nfUserName($db, $customerId) . ' cancelled the inquiry for ' . $nfEvent . '.' . ($reason !== '' ? ' Reason: ' . mb_substr($reason, 0, 120) : ''),
+        'user_ids' => !empty($lead['assigned_staff_id']) ? [(int)$lead['assigned_staff_id']] : [],
+        'exclude_user_id' => $customerId,
+    ]);
+    out(['success' => true, 'message' => 'Your inquiry was cancelled.']);
 }
 
 fail('Unknown action.', 400);

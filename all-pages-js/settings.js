@@ -30,11 +30,11 @@
   }
 
   // Settings has no sidebar sub-items, but its tabs are what the Admin / Manager rules apply to.
-  // Manager sees Users (without Admin accounts) and can only View / Deactivate; Roles & Permissions, Admin accounts and Edit / Delete are Admin only.
+  // Manager sees Users (without Admin accounts) and can only View / Deactivate; Roles & Permissions, Terms & Privacy and Edit / Delete are Admin only.
   const SETTINGS_SUBMODULES = [
     { name: "Users", roles: ["admin", "manager"], alwaysShow: true },
     { name: "Role & Permissions", roles: ["admin"], alwaysShow: true },
-    { name: "Admin Accounts", roles: ["admin"], alwaysShow: true },
+    { name: "Terms & Privacy", roles: ["admin"], alwaysShow: true },
     { name: "Edit & Delete Accounts", roles: ["admin"], alwaysShow: true }
   ];
 
@@ -125,7 +125,7 @@
 
     // Only show what the selected role can use, so another role's pages (customer pages, Sales-only
     // items) don't appear as "Restricted" clutter. The Settings rows always show, because the
-    // Admin-only ones (Admin Accounts, Edit & Delete) are the point of the Manager view.
+    // Admin-only ones (Role & Permissions, Terms & Privacy, Edit & Delete) are the point of the Manager view.
     const visibleModules = modulePermissions
       .map((module) => ({
         ...module,
@@ -546,7 +546,9 @@
         const isActive = user.status === "Active";
         const canStatus = user.can_status !== false;
         const first = [makeAction("View", "view", "action-btn-view", user)];
-        if (canEdit) first.push(makeAction("Edit", "edit", "action-btn-edit", user));
+        // Customers manage their own profile, so Admin gets no Edit for Customer accounts (View stays).
+        const isCustomerAccount = String(user.role_name || "").trim().toLowerCase() === "customer";
+        if (canEdit && !isCustomerAccount && user.can_edit !== false) first.push(makeAction("Edit", "edit", "action-btn-edit", user));
         const second = [];
         if (canStatus) {
           second.push(makeAction(

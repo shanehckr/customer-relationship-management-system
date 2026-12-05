@@ -26,20 +26,26 @@ header("Cache-Control: no-store");
 
 const LEGAL_TYPES = ["terms", "privacy"];
 const LEGAL_MAX_BYTES = 400000;
+// Text sizes (px) the editor may save as <span class="fs-NN">. Must match the editor (8 to 72).
+const LEGAL_SIZE_MIN = 8;
+const LEGAL_SIZE_MAX = 72;
 // While you set things up, Admin / Manager see the real reason of a server error. Set to false when you go live.
 const LEGAL_SHOW_ERRORS = true;
 
 /** Tags and attributes that may stay in the saved text. Everything else is removed. */
 const LEGAL_ALLOWED = [
-    "p" => [], "br" => [], "hr" => [],
+    "p" => ["class"], "br" => [], "hr" => [],
     "strong" => [], "b" => [], "em" => [], "i" => [], "u" => [],
-    "h2" => [], "h3" => [], "h4" => [],
-    "ul" => [], "ol" => [], "li" => [], "blockquote" => [],
+    "h2" => ["class"], "h3" => ["class"], "h4" => ["class"],
+    "ul" => [], "ol" => [], "li" => ["class"], "blockquote" => ["class"],
     "a" => ["href", "target", "rel"],
     "table" => [], "thead" => [], "tbody" => [], "tr" => [],
     "th" => ["colspan", "rowspan"], "td" => ["colspan", "rowspan"],
     "div" => ["class"], "span" => ["class"],
 ];
+/** Lines that may carry a text-alignment class from the editor, and the only classes kept on them (left = no class). */
+const LEGAL_ALIGNABLE = ["p", "h2", "h3", "h4", "li", "blockquote"];
+const LEGAL_ALIGN_CLASSES = ["ta-center", "ta-right", "ta-justify"];
 /** Removed together with everything inside them. */
 const LEGAL_DROP = [
     "script", "style", "iframe", "object", "embed", "form", "input", "button", "textarea", "select",
@@ -132,11 +138,20 @@ function legal_clean_children(DOMNode $parent, DOMDocument $dom): void
             }
         }
 
+        if (in_array($tag, LEGAL_ALIGNABLE, true)
+            && !in_array(trim($child->getAttribute("class")), LEGAL_ALIGN_CLASSES, true)) {
+            $child->removeAttribute("class");  // any other class is removed
+        }
+
         if ($tag === "span") {
+            $class = trim($child->getAttribute("class"));
             // only a [bracket] placeholder keeps its yellow highlight; once it is filled in, the highlight goes
-            $isPlaceholder = trim($child->getAttribute("class")) === "fill"
+            $isPlaceholder = $class === "fill"
                 && preg_match('/^\s*\[.*\]\s*$/su', $child->textContent) === 1;
-            if (!$isPlaceholder) {
+            // a text size chosen in the editor: class "fs-8" ... "fs-72" (the number is the size in px)
+            $isSize = preg_match('/^fs-(\d{1,2})$/', $class, $m) === 1
+                && (int) $m[1] >= LEGAL_SIZE_MIN && (int) $m[1] <= LEGAL_SIZE_MAX;
+            if (!$isPlaceholder && !$isSize) {
                 legal_unwrap($parent, $child);
             }
             continue;

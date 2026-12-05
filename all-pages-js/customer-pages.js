@@ -256,56 +256,46 @@ function crmCustomerArrangementLabel(value) {
       }
     }
 
-    // "PORK ADOBO - 1/4 KG Portion (P230.00)" when the dish has a tier, otherwise just the dish name
-    function dishLabel(input) {
-      var wrap = input.closest ? input.closest(".iw-dish-wrap") : null;
-      var tier = wrap ? wrap.querySelector(".iw-tier-opt input:checked") : null;
-      var q = dishQty(wrap);
-      if (!tier) {
-        var item = wrap && wrap.__menuItem;
-        if (item && item.category === "Bilao") {
-          // This format is parsed by the existing inquiry API as a fixed-price item with a quantity.
-          return input.value + " -  (" + peso(itemPrice(item)) + ") x" + q;
-        }
-        return input.value;
+    // one order line -> "PORK ADOBO - 1/4 KG Portion (P230.00)" plus " x2" for more than one
+    function lineLabel(line) {
+      var q = line.quantity;
+      if (line.tierName) return line.input.value + " - " + line.tierName + " (" + peso(line.unitPrice) + ")" + (q > 1 ? " x" + q : "");
+      if (line.item.category === "Bilao") {
+        // This format is parsed by the existing inquiry API as a fixed-price item with a quantity.
+        return line.input.value + " -  (" + peso(line.unitPrice) + ") x" + q;
       }
-      return input.value + " - " + tier.value + " (" + peso(tier.getAttribute("data-tier-price")) + ")" + (q > 1 ? " x" + q : "");
+      return line.input.value;
     }
 
-    // how many of this dish the customer wants (the + / - stepper under the tiers); 1 when there is none
+    // how many of a fixed-price dish the customer wants (its + / - stepper); 1 when there is none
     function dishQty(wrap) {
-      var qv = wrap ? wrap.querySelector(".iw-qty-val") : null;
+      var qv = wrap ? wrap.querySelector(".iw-quantity-control .iw-qty-val") : null;
       var n = qv ? parseInt(qv.value, 10) : 1;
       return n > 0 ? n : 1;
     }
 
-    /* How many guests the ticked dishes can feed: each dish's chosen size says "20-25 PAX" -> its top number.
-       Every dish is served to all guests, so the SMALLEST dish is the limit. 0 = unknown (no dish with a PAX size). */
+    /* How many guests the chosen dishes can feed: each size says "20-25 PAX" -> its top number x quantity, and the
+       sizes of one dish are added together. Every dish is served to all guests, so the SMALLEST dish is the limit.
+       0 = unknown (no dish with a PAX size). */
     var paxWarnedKey = "";
     function menuCapacity() {
-      var cap = 0;
-      Array.prototype.slice.call(form.querySelectorAll(".iw-dish-wrap")).forEach(function (w) {
-        if (!w.querySelector(".iw-dish-checkbox:checked")) return;
-        var t = w.querySelector(".iw-tier-opt input:checked");
-        var nums = t ? String(t.getAttribute("data-tier-pax") || "").match(/\d+/g) : null;
+      var totals = {};
+      var lechonTotal = 0;
+      selectedMenuLines().forEach(function (line) {
+        var nums = String(line.pax || "").match(/\d+/g);
         if (!nums) return;
-        var top = Math.max.apply(null, nums.map(Number));
-        top = top * dishQty(w);   // 2 x a 25 PAX tray feeds 50
-        if (top > 0 && (cap === 0 || top < cap)) cap = top;
+        var top = Math.max.apply(null, nums.map(Number)) * line.quantity;   // 2 x a 25 PAX tray feeds 50
+        // Lechon is a centerpiece sold by the kilo, so it does not limit how many guests the other dishes serve
+        if (line.item && line.item.category === "Lechon") { lechonTotal += top; return; }
+        totals[line.input.id] = (totals[line.input.id] || 0) + top;
       });
-      return cap;
+      var values = Object.keys(totals).map(function (k) { return totals[k]; }).filter(function (n) { return n > 0; });
+      if (values.length) return Math.min.apply(null, values);
+      return lechonTotal;   // only lechon chosen: use its own capacity
     }
 
     function checkedDishes() {
-      return Array.prototype.slice.call(form.querySelectorAll('input[name="dishes"]:checked'))
-        .map(dishLabel);
-    }
-
-    // ticked dishes that have PAX / portion tiers but no tier chosen yet
-    function dishesMissingTier() {
-      return Array.prototype.slice.call(form.querySelectorAll(".iw-dish-wrap")).filter(function (w) {
-        return w.querySelector(".iw-dish-checkbox:checked") && w.querySelector(".iw-tier-opt") && !w.querySelector(".iw-tier-opt input:checked");
-      });
+      return selectedMenuLines().map(lineLabel);
     }
 
     function checkedPackage() { return ""; }
@@ -348,58 +338,66 @@ function crmCustomerArrangementLabel(value) {
       }
     }
 
-    // Tier radios keep the existing API's tier names/prices while the quantity input stays in the form across steps.
-    function buildTierPicker(it, checkbox) {
+    // every size has its own quantity (0 = not ordered), so one dish can be ordered in several sizes
+    function buildTierPicker(it) {
       var box = el("div", "iw-serving-config");
-      box.setAttribute("role", "radiogroup");
-      box.setAttribute("aria-label", (it.category === "Lechon" ? "Kilogram size" : "Serving tier") + " for " + it.name);
+      box.setAttribute("role", "group");
+      box.setAttribute("aria-label", (it.category === "Lechon" ? "Kilogram sizes" : "Serving sizes") + " for " + it.name);
       box.appendChild(el("p", "iw-serving-label", it.category === "Lechon" ? "Choose kilogram size" : "Choose serving capacity"));
       var options = el("div", "iw-tier-options");
-      (it.tiers || []).forEach(function (t, index) {
-        var opt = el("label", "iw-tier-opt");
-        var radio = document.createElement("input");
-        radio.type = "radio"; radio.name = "tier_" + it.id; radio.value = t.name;
-        radio.setAttribute("data-tier-price", t.price);
-        radio.setAttribute("data-tier-pax", t.pax || "");
-        radio.addEventListener("change", function () { if (radio.checked) checkbox.checked = true; });
+      (it.tiers || []).forEach(function (t) {
+        var opt = el("div", "iw-tier-opt");
         var main = el("span", "iw-tier-main");
         main.appendChild(el("b", "", t.name));
         if (t.pax && String(t.pax).toLowerCase() !== String(t.name).toLowerCase()) main.appendChild(el("span", "", t.pax));
-        opt.appendChild(radio); opt.appendChild(main);
+        var stepper = buildStepper(it.name + ", " + t.name, 0);
+        var qv = stepper.querySelector(".iw-qty-val");
+        qv.setAttribute("data-tier-name", t.name);
+        qv.setAttribute("data-tier-price", t.price);
+        qv.setAttribute("data-tier-pax", t.pax || "");
+        opt.appendChild(main);
         opt.appendChild(el("span", "iw-tier-price", pesoDisplay(t.price)));
+        opt.appendChild(stepper);
         options.appendChild(opt);
       });
       box.appendChild(options);
-      var err = el("p", "iw-tier-err", "Choose a serving size for " + it.name + ".");
-      err.hidden = true; err.setAttribute("role", "alert");
-      box.appendChild(err);
       return box;
     }
 
-    function buildQuantityControl(it) {
-      var box = el("div", "iw-quantity-control");
-      box.appendChild(el("span", "iw-quantity-label", "Quantity"));
+    // the - [number] + control; min is 0 for a size and 1 for a fixed-price dish
+    function buildStepper(label, min) {
       var stepper = el("div", "iw-qty-stepper");
       var minus = el("button", "iw-qty-btn", "−");
-      minus.type = "button"; minus.setAttribute("aria-label", "Decrease quantity for " + it.name);
+      minus.type = "button"; minus.setAttribute("aria-label", "Decrease quantity for " + label);
       var qv = document.createElement("input");
-      qv.type = "number"; qv.className = "iw-qty-val"; qv.min = "1"; qv.max = "20"; qv.defaultValue = "1"; qv.value = "1";
-      qv.name = "qty_" + it.id; qv.setAttribute("aria-label", "Quantity for " + it.name);
+      qv.type = "number"; qv.className = "iw-qty-val"; qv.min = String(min); qv.max = "20";
+      qv.defaultValue = String(min); qv.value = String(min);
+      qv.setAttribute("aria-label", "Quantity for " + label);
       var plus = el("button", "iw-qty-btn", "+");
-      plus.type = "button"; plus.setAttribute("aria-label", "Increase quantity for " + it.name);
+      plus.type = "button"; plus.setAttribute("aria-label", "Increase quantity for " + label);
       function refreshQuantity() {
         var count = parseInt(qv.value, 10);
-        if (!(count >= 1)) count = 1;
+        if (!(count >= min)) count = min;
         if (count > 20) count = 20;
         qv.value = String(count);
         state.dirty = true;
         if (typeof updateCount === "function") updateCount();
       }
-      minus.addEventListener("click", function () { qv.value = String((parseInt(qv.value, 10) || 1) - 1); refreshQuantity(); });
-      plus.addEventListener("click", function () { qv.value = String((parseInt(qv.value, 10) || 1) + 1); refreshQuantity(); });
+      function current() { var n = parseInt(qv.value, 10); return n >= min ? n : min; }
+      minus.addEventListener("click", function () { qv.value = String(current() - 1); refreshQuantity(); });
+      plus.addEventListener("click", function () { qv.value = String(current() + 1); refreshQuantity(); });
+      qv.addEventListener("focus", function () { qv.select(); });   // typing replaces the number
       qv.addEventListener("input", refreshQuantity);
       qv.addEventListener("change", refreshQuantity);
       stepper.appendChild(minus); stepper.appendChild(qv); stepper.appendChild(plus);
+      return stepper;
+    }
+
+    function buildQuantityControl(it) {
+      var box = el("div", "iw-quantity-control");
+      box.appendChild(el("span", "iw-quantity-label", "Quantity"));
+      var stepper = buildStepper(it.name, 1);
+      stepper.querySelector(".iw-qty-val").name = "qty_" + it.id;
       box.appendChild(stepper);
       return box;
     }
@@ -422,38 +420,118 @@ function crmCustomerArrangementLabel(value) {
         input.id = "iwDish" + it.id;
         input.setAttribute("data-id", it.id); input.setAttribute("data-category", it.category);
 
-        var media = el("label", "iw-dish-media");
-        media.htmlFor = input.id;
+        input.hidden = true;   // picked through the card; the box only stores the choice
+
+        // closed card (photo, name, price): click it to open or close the dish
+        var head = el("button", "iw-dish-head");
+        head.type = "button";
+        head.setAttribute("data-iw-toggle", "");
+        head.setAttribute("aria-expanded", "false");
+        head.setAttribute("aria-controls", "iwDishBody" + it.id);
+
+        var media = el("span", "iw-dish-media");
         var ph = el("i", "bi bi-image iw-dish-ph"); ph.setAttribute("aria-hidden", "true");
         media.appendChild(ph);
         if (it.photo) {
+          media.style.setProperty("--iw-photo", 'url("' + String(it.photo).replace(/"/g, "%22") + '")');
           var img = el("img", "iw-dish-img");
           img.src = it.photo; img.alt = ""; img.loading = "lazy"; img.decoding = "async";
           media.appendChild(img);
         } else media.classList.add("is-missing");
 
-        var details = el("div", "iw-dish-details");
-        var titleLine = el("div", "iw-dish-title-line");
-        var name = el("label", "iw-dish-name", it.name);
-        name.htmlFor = input.id;
-        titleLine.appendChild(name);
-        if (it.category === "Bilao") titleLine.appendChild(el("span", "iw-category-pill", "Bilao"));
+        var details = el("span", "iw-dish-details");
+        var titleLine = el("span", "iw-dish-title-line");
+        titleLine.appendChild(el("span", "iw-dish-name", it.name));
+        if (it.category) titleLine.appendChild(el("span", "iw-category-pill", it.category));
         details.appendChild(titleLine);
+        details.appendChild(el("span", "iw-dish-summary"));
+        var chevron = el("i", "bi bi-chevron-down iw-dish-chevron"); chevron.setAttribute("aria-hidden", "true");
+        head.appendChild(media); head.appendChild(details); head.appendChild(chevron);
 
-        if (it.category === "Bilao") {
-          details.appendChild(el("strong", "iw-dish-fixed-price", pesoDisplay(itemPrice(it))));
-          if (it.specs) details.appendChild(el("p", "iw-dish-specs", it.specs));
-        } else if (it.tiers && it.tiers.length) {
-          details.appendChild(buildTierPicker(it, input));
+        // opened part: sizes (or the fixed price), quantity, and Add / Remove
+        var body = el("div", "iw-dish-body");
+        body.id = "iwDishBody" + it.id;
+        body.hidden = true;
+        // Any dish with portion tiers (Lechon, Viands, and Bilao too) shows its sizes.
+        // Only a Bilao with NO tiers falls back to its single fixed price.
+        if (it.tiers && it.tiers.length) {
+          body.appendChild(buildTierPicker(it));
+        } else {
+          if (it.category === "Bilao") {
+            body.appendChild(el("strong", "iw-dish-fixed-price", pesoDisplay(itemPrice(it))));
+            if (it.specs) body.appendChild(el("p", "iw-dish-specs", it.specs));
+          }
+          var actions = el("div", "iw-dish-actions");
+          actions.appendChild(buildQuantityControl(it));
+          var action = el("button", "btn px-4 iw-dish-action");
+          action.type = "button";
+          action.setAttribute("data-iw-pick", input.id);
+          actions.appendChild(action);
+          body.appendChild(actions);
         }
 
         wrap.appendChild(input);
-        wrap.appendChild(media);
-        wrap.appendChild(details);
-        wrap.appendChild(buildQuantityControl(it));
+        wrap.appendChild(head);
+        wrap.appendChild(body);
+        refreshDishCard(wrap);
         box.appendChild(wrap);
       });
       applyMenuCategory();
+    }
+
+    // only one dish is open at a time; openDish(null) closes all of them
+    function openDish(wrap) {
+      Array.prototype.slice.call(form.querySelectorAll(".iw-dish-wrap")).forEach(function (w) {
+        var isOpen = w === wrap;
+        w.classList.toggle("is-open", isOpen);
+        w.querySelector(".iw-dish-head").setAttribute("aria-expanded", isOpen ? "true" : "false");
+        w.querySelector(".iw-dish-body").hidden = !isOpen;
+      });
+    }
+
+    // scroll so the opened card can be seen (its top first when it is taller than the list)
+    function showDish(wrap) {
+      var box = $("iwMenu");
+      if (box.scrollHeight <= box.clientHeight) { wrap.scrollIntoView({ block: "nearest" }); return; }
+      var list = box.getBoundingClientRect(), card = wrap.getBoundingClientRect();
+      var above = card.top - list.top, below = card.bottom - list.bottom;
+      if (above < 0) box.scrollTop += above;
+      else if (below > 0) box.scrollTop += Math.min(above, below);
+    }
+
+    // closed-card text (starting price, or the chosen sizes) and, for a fixed-price dish, the Add / Remove button
+    function refreshDishCard(wrap) {
+      var item = wrap.__menuItem;
+      var input = wrap.querySelector(".iw-dish-checkbox");
+      var summary = wrap.querySelector(".iw-dish-summary");
+      if (!item || !input || !summary) return;
+      var hasTiers = Boolean(item.tiers && item.tiers.length);
+      var chosen = [];
+      Array.prototype.slice.call(wrap.querySelectorAll(".iw-tier-opt .iw-qty-val")).forEach(function (qv) {
+        var n = parseInt(qv.value, 10) || 0;
+        qv.closest(".iw-tier-opt").classList.toggle("is-picked", n > 0);
+        if (n > 0) chosen.push(qv.getAttribute("data-tier-name") + " \u00D7 " + n);
+      });
+      if (hasTiers) input.checked = chosen.length > 0;   // the dish counts as selected while any size is above 0
+      var picked = input.checked;
+      var text = "";
+      if (picked) {
+        text = hasTiers ? chosen.join(", ") : "Selected \u00D7 " + dishQty(wrap);
+      } else if (hasTiers) {
+        var prices = item.tiers.map(function (t) { return Number(t.price) || 0; }).filter(function (p) { return p > 0; });
+        if (prices.length) {
+          var low = Math.min.apply(null, prices);
+          text = (low < Math.max.apply(null, prices) ? "From " : "") + pesoDisplay(low);
+        }
+      } else if (itemPrice(item) > 0) {
+        text = pesoDisplay(itemPrice(item));
+      }
+      summary.textContent = text;
+      var action = wrap.querySelector(".iw-dish-action");
+      if (!action) return;
+      action.textContent = picked ? "Remove" : "Add to inquiry";
+      action.classList.toggle("modal-btn-save", !picked);
+      action.classList.toggle("modal-btn-cancel", picked);
     }
 
     function applyMenuCategory() {
@@ -469,7 +547,7 @@ function crmCustomerArrangementLabel(value) {
 
     function clearItemTier(input) {
       var wrap = input && input.closest(".iw-dish-wrap");
-      if (wrap) wrap.querySelectorAll(".iw-tier-opt input:checked").forEach(function (tier) { tier.checked = false; });
+      if (wrap) wrap.querySelectorAll(".iw-tier-opt .iw-qty-val").forEach(function (qv) { qv.value = "0"; });
     }
 
     function loadMenu(force) {
@@ -491,45 +569,48 @@ function crmCustomerArrangementLabel(value) {
         .then(function () { menuLoading = false; });
     }
 
+    // what the customer ordered: one line for each chosen size, or one line for a dish without sizes
     function selectedMenuLines() {
-      return Array.prototype.slice.call(form.querySelectorAll(".iw-dish-checkbox:checked"))
-        .map(function (input) {
-          var wrap = input.closest(".iw-dish-wrap");
-          var item = wrap && wrap.__menuItem;
-          if (!item) return null;
-          var tier = wrap.querySelector(".iw-tier-opt input:checked");
-          var quantity = dishQty(wrap);
-          var unitPrice = tier ? Number(tier.getAttribute("data-tier-price") || 0) : itemPrice(item);
-          var serving = tier ? String(tier.value || "").trim() : String(item.specs || item.category || "").trim();
-          var pax = tier ? String(tier.getAttribute("data-tier-pax") || "").trim() : "";
+      var lines = [];
+      Array.prototype.slice.call(form.querySelectorAll(".iw-dish-wrap")).forEach(function (wrap) {
+        var input = wrap.querySelector(".iw-dish-checkbox");
+        var item = wrap.__menuItem;
+        if (!input || !item) return;
+        function add(tierName, pax, unitPrice, quantity, sizeIndex) {
+          var serving = tierName || String(item.specs || item.category || "").trim();
           if (pax && pax.toLowerCase() !== serving.toLowerCase()) serving += " (" + pax + ")";
-          return {
-            input: input,
-            item: item,
-            tier: tier,
-            quantity: quantity,
-            unitPrice: unitPrice,
-            subtotal: unitPrice * quantity,
-            serving: serving
-          };
-        })
-        .filter(function (line) { return Boolean(line); });
+          lines.push({
+            input: input, item: item, tierName: tierName, pax: pax, sizeIndex: sizeIndex,
+            quantity: quantity, unitPrice: unitPrice, subtotal: unitPrice * quantity, serving: serving
+          });
+        }
+        var sizes = Array.prototype.slice.call(wrap.querySelectorAll(".iw-tier-opt .iw-qty-val"));
+        if (sizes.length) {
+          sizes.forEach(function (qv, index) {
+            var n = parseInt(qv.value, 10) || 0;
+            if (n < 1) return;
+            add(String(qv.getAttribute("data-tier-name") || "").trim(), String(qv.getAttribute("data-tier-pax") || "").trim(),
+              Number(qv.getAttribute("data-tier-price") || 0), n, index);
+          });
+        } else if (input.checked) {
+          add("", "", itemPrice(item), dishQty(wrap), -1);
+        }
+      });
+      return lines;
     }
 
     function updateCount() {
-      var selected = Array.prototype.slice.call(form.querySelectorAll(".iw-dish-checkbox:checked"));
+      Array.prototype.slice.call(form.querySelectorAll(".iw-dish-wrap")).forEach(refreshDishCard);
       var lines = selectedMenuLines();
       var subtotal = 0;
       if (els.count) {
-        els.count.textContent = String(selected.length);
-        els.count.setAttribute("aria-label", selected.length + " selected items");
+        els.count.textContent = String(lines.length);
+        els.count.setAttribute("aria-label", lines.length + " selected items");
       }
       if (els.selectedItems) els.selectedItems.textContent = "";
       lines.forEach(function (line) {
         var input = line.input;
-        var wrap = input.closest(".iw-dish-wrap");
         var item = line.item;
-        var tier = line.tier;
         var quantity = line.quantity;
         var unitPrice = line.unitPrice;
         subtotal += line.subtotal;
@@ -537,24 +618,26 @@ function crmCustomerArrangementLabel(value) {
         var row = el("li", "iw-selected-row");
         var media = el("span", "iw-selected-media");
         if (item.photo) {
+          media.style.setProperty("--iw-photo", 'url("' + String(item.photo).replace(/"/g, "%22") + '")');
           var image = el("img", "iw-selected-image");
           image.src = item.photo; image.alt = ""; image.loading = "lazy"; image.decoding = "async";
           media.appendChild(image);
         } else media.appendChild(el("i", "bi bi-image", ""));
         var copy = el("span", "iw-selected-copy");
         copy.appendChild(el("strong", "iw-selected-name", item.name));
-        var choice = tier ? tier.value : item.category;
+        var choice = line.tierName || item.category;
         copy.appendChild(el("span", "iw-selected-detail", choice + " • " + pesoDisplay(unitPrice)));
         var quantityBadge = el("span", "iw-selected-quantity", "× " + quantity);
         var remove = el("button", "iw-remove-selected", "");
-        remove.type = "button"; remove.setAttribute("aria-label", "Remove " + item.name);
+        remove.type = "button"; remove.setAttribute("aria-label", "Remove " + item.name + (line.tierName ? " " + line.tierName : ""));
         remove.setAttribute("data-iw-remove", input.id);
+        remove.setAttribute("data-iw-size", String(line.sizeIndex));
         remove.appendChild(el("i", "bi bi-trash", ""));
         row.appendChild(media); row.appendChild(copy); row.appendChild(quantityBadge); row.appendChild(remove);
         if (els.selectedItems) els.selectedItems.appendChild(row);
       });
       if (els.subtotal) els.subtotal.textContent = pesoDisplay(subtotal);
-      if (selected.length > 0) setError(null, "iwErrDishes", "");
+      if (lines.length > 0) setError(null, "iwErrDishes", "");
     }
 
     function updateNotesCount() {
@@ -582,18 +665,11 @@ function crmCustomerArrangementLabel(value) {
       if (step === 1) {
         if (checkedDishes().length === 0) {
           setError(null, "iwErrDishes", menuLoaded ? "Select at least one menu item to continue." : "The menu is not available yet. Please try again.");
-          bad(form.querySelector('input[name="dishes"]') || $("iwMenu"));
+          bad(form.querySelector(".iw-dish-wrap:not([hidden]) .iw-dish-head") || $("iwMenu"));
         } else {
           setError(null, "iwErrDishes", "");
         }
 
-        form.querySelectorAll(".iw-tier-err").forEach(function (e) { e.hidden = true; });
-        var pending = dishesMissingTier();
-        pending.forEach(function (w) { w.querySelector(".iw-tier-err").hidden = false; });
-        if (pending.length) {
-          bad(pending[0].querySelector(".iw-tier-opt input"));
-          if (pending[0].scrollIntoView) pending[0].scrollIntoView({ block: "nearest" });
-        }
       }
 
       if (step === 2) {
@@ -969,8 +1045,8 @@ function crmCustomerArrangementLabel(value) {
           row.appendChild(el("th", "iw-review-item", line.item.name || line.input.value));
           row.lastChild.scope = "row";
           var servingCell = el("td", "iw-review-serving");
-          var servingName = line.tier ? String(line.tier.value || "").trim() : String(line.serving || "").trim();
-          var servingPax = line.tier ? String(line.tier.getAttribute("data-tier-pax") || "").trim() : "";
+          var servingName = line.tierName || String(line.serving || "").trim();
+          var servingPax = line.pax;
           if (servingPax && servingPax.toLowerCase() === servingName.toLowerCase()) servingPax = "";
           servingCell.appendChild(el("span", "iw-review-serving-main", line.quantity + " \u00D7 " + (servingName || line.item.category || "Serving")));
           if (servingPax) servingCell.appendChild(el("span", "iw-review-serving-pax", servingPax));
@@ -1091,6 +1167,8 @@ function crmCustomerArrangementLabel(value) {
       els.submitError.textContent = "";
       activeMenuCategory = "All Menu";
       applyMenuCategory();
+      openDish(null);
+      $("iwMenu").scrollTop = 0;
       updateCount();
       updateNotesCount();
       goTo(1, false);
@@ -1180,8 +1258,9 @@ function crmCustomerArrangementLabel(value) {
           body.set("package", checkedPackage());
           body.set("event_time", data.event_time);
           body.set("event_location", data.venue);
-          Array.prototype.slice.call(form.querySelectorAll('input[name="dishes"]:checked')).forEach(function (i) {
-            body.append("menu_item_ids[]", i.getAttribute("data-id") || "");
+          // one id per line, in the same order (the same dish appears once for each size ordered)
+          selectedMenuLines().forEach(function (line) {
+            body.append("menu_item_ids[]", line.input.getAttribute("data-id") || "");
           });
 
           return fetch(IW_API + "?action=create", {
@@ -1238,13 +1317,37 @@ function crmCustomerArrangementLabel(value) {
       var category = e.target.closest ? e.target.closest("[data-iw-category]") : null;
       if (category) {
         activeMenuCategory = category.getAttribute("data-iw-category") || "All Menu";
+        openDish(null);
         applyMenuCategory();
+        $("iwMenu").scrollTop = 0;
+        return;
+      }
+      var head = e.target.closest ? e.target.closest("[data-iw-toggle]") : null;
+      if (head) {
+        var card = head.closest(".iw-dish-wrap");
+        var opening = !card.classList.contains("is-open");
+        openDish(opening ? card : null);
+        if (opening) showDish(card);
+        return;
+      }
+      var pick = e.target.closest ? e.target.closest("[data-iw-pick]") : null;
+      if (pick) {
+        var box = $(pick.getAttribute("data-iw-pick"));
+        if (box) {
+          box.checked = !box.checked;
+          state.dirty = true;
+          updateCount();
+        }
         return;
       }
       var remove = e.target.closest ? e.target.closest("[data-iw-remove]") : null;
       if (remove) {
         var input = $(remove.getAttribute("data-iw-remove"));
-        if (input) { input.checked = false; clearItemTier(input); }
+        if (input) {
+          var size = Number(remove.getAttribute("data-iw-size"));
+          if (size >= 0) input.closest(".iw-dish-wrap").querySelectorAll(".iw-tier-opt .iw-qty-val")[size].value = "0";
+          else input.checked = false;
+        }
         state.dirty = true;
         updateCount();
         return;
@@ -1271,11 +1374,7 @@ function crmCustomerArrangementLabel(value) {
     form.addEventListener("change", function (e) {
       state.dirty = true;
       if (e.target.name === "dishes" && !e.target.checked) clearItemTier(e.target);
-      if (e.target.name === "dishes" || (e.target.name && e.target.name.indexOf("tier_") === 0)) updateCount();
-      if (e.target.closest && e.target.closest(".iw-serving-config")) {
-        var te = e.target.closest(".iw-serving-config").querySelector(".iw-tier-err");
-        if (te) te.hidden = true;
-      }
+      if (e.target.name === "dishes") updateCount();
     });
 
     els.notes.addEventListener("input", updateNotesCount);
@@ -1308,6 +1407,27 @@ function crmCustomerArrangementLabel(value) {
       input.addEventListener("change", function () { setError(id, "iwErr" + id.slice(2), ""); });
     });
 
+    /* Barangay fields start with "Brgy. " automatically; typing "Brgy", "Brgy.", "Barangay" or "Bgy." is cleaned up
+       into one consistent "Brgy. <name>". A field with only the prefix counts as empty. */
+    var BRGY_PREFIX = "Brgy. ";
+    function normalizeBarangay(input, final) {
+      var v = String(input.value || "");
+      var name = v.replace(/^\s*(?:barangay|brgy|bgy|brg)\b\.?\s*/i, "").replace(/^\s+/, "");
+      if (final && name.trim() === "") { input.value = ""; return; }
+      var next = BRGY_PREFIX + name;
+      if (v !== next) {
+        input.value = next;
+        try { input.setSelectionRange(next.length, next.length); } catch (e) { /* ignore */ }
+      }
+    }
+    ["iwDeliveryBarangay", "iwOnsiteBarangay"].forEach(function (id) {
+      var input = $(id);
+      if (!input) return;
+      input.addEventListener("focus", function () { normalizeBarangay(input, false); });
+      input.addEventListener("input", function () { normalizeBarangay(input, false); });
+      input.addEventListener("blur", function () { normalizeBarangay(input, true); });
+    });
+
     // Enter moves forward (except inside the notes box); Escape asks to close
     modal.addEventListener("keydown", function (e) {
       if (e.key === "Escape") {
@@ -1320,6 +1440,7 @@ function crmCustomerArrangementLabel(value) {
       }
       if (e.key === "Enter" && e.target.tagName === "INPUT" && e.target.type !== "checkbox" && e.target.type !== "radio") {
         e.preventDefault();
+        ["iwDeliveryBarangay", "iwOnsiteBarangay"].forEach(function (id) { var b = $(id); if (b) normalizeBarangay(b, true); });
         els.next.click();
       }
     });
@@ -1587,21 +1708,23 @@ function crmCustomerArrangementLabel(value) {
         var ext = (file.name.split(".").pop() || "").toLowerCase();
         var mime = file.type || ({ mp4: "video/mp4", webm: "video/webm" })[ext] || "";
         if (mime === "video/mp4" || mime === "video/webm") {
-          var videoWrap = document.createElement("div");
+          // Same behaviour as a photo thumbnail: clicking opens the large viewer (pages.js), where the video plays with sound.
+          var videoWrap = document.createElement("a");
           videoWrap.className = "cb-image-preview-media cb-image-preview-video";
+          videoWrap.href = url;
+          videoWrap.setAttribute("data-fb-video", "1");
+          videoWrap.setAttribute("data-fb-name", file.name);
+          videoWrap.setAttribute("aria-label", "Play " + file.name);
           var video = document.createElement("video");
           video.src = url;
-          video.controls = true;
-          video.muted = true;
           video.playsInline = true;
           video.preload = "metadata";
-          video.setAttribute("aria-label", "Preview of " + file.name);
+          video.tabIndex = -1;
+          video.setAttribute("aria-hidden", "true");
+          video.addEventListener("loadedmetadata", function () { try { video.currentTime = 0.1; } catch (e) { /* first frame is only a thumbnail */ } });
           var playIcon = document.createElement("i");
           playIcon.className = "bi bi-play-circle-fill cb-image-preview-play";
           playIcon.setAttribute("aria-hidden", "true");
-          video.addEventListener("play", function () { playIcon.hidden = true; });
-          video.addEventListener("pause", function () { playIcon.hidden = false; });
-          video.addEventListener("ended", function () { playIcon.hidden = false; });
           videoWrap.append(video, playIcon);
           card.appendChild(videoWrap);
         } else {
@@ -1646,14 +1769,14 @@ function crmCustomerArrangementLabel(value) {
         addTile.type = "button";
         addTile.className = "cb-image-add";
         addTile.disabled = !imageInput || imageInput.disabled;
-        addTile.setAttribute("aria-label", "Add files. " + remaining + " attachment slots remaining.");
+        addTile.setAttribute("aria-label", "Add files. " + remaining + (remaining === 1 ? " attachment" : " attachments") + " remaining.");
         var plus = document.createElement("i");
         plus.className = "bi bi-plus-lg";
         plus.setAttribute("aria-hidden", "true");
         var addLabel = document.createElement("span");
         addLabel.textContent = "Add Files";
         var remainingLabel = document.createElement("small");
-        remainingLabel.textContent = remaining + (remaining === 1 ? " slot remaining" : " slots remaining");
+        remainingLabel.textContent = remaining + (remaining === 1 ? " attachment remaining" : " attachments remaining");
         addTile.append(plus, addLabel, remainingLabel);
         addTile.addEventListener("click", function () { if (imageInput && !imageInput.disabled) imageInput.click(); });
         imagePreviews.appendChild(addTile);
@@ -1743,18 +1866,31 @@ function crmCustomerArrangementLabel(value) {
           var card = document.createElement("div");
           card.className = "cb-image-preview cb-feedback-attachment";
           if (isVideo) {
+            var videoLink = document.createElement("a");
+            videoLink.className = "cb-image-preview-media cb-image-preview-video";
+            videoLink.href = url;
+            videoLink.setAttribute("data-fb-video", "1");
+            videoLink.setAttribute("data-fb-name", name);
+            videoLink.setAttribute("aria-label", "Play " + name);
             var video = document.createElement("video");
             video.src = url;
-            video.controls = true;
             video.playsInline = true;
             video.preload = "metadata";
-            video.setAttribute("aria-label", name);
-            card.appendChild(video);
+            video.tabIndex = -1;
+            video.setAttribute("aria-hidden", "true");
+            video.addEventListener("loadedmetadata", function () { try { video.currentTime = 0.1; } catch (e) { /* thumbnail only */ } });
+            var play = document.createElement("i");
+            play.className = "bi bi-play-circle-fill cb-image-preview-play";
+            play.setAttribute("aria-hidden", "true");
+            videoLink.append(video, play);
+            card.appendChild(videoLink);
           } else {
             var link = document.createElement("a");
+            link.className = "cb-image-preview-media";
             link.href = url;
             link.target = "_blank";
             link.rel = "noopener";
+            link.setAttribute("aria-label", "Enlarge " + name);
             var image = document.createElement("img");
             image.src = url;
             image.alt = name;
@@ -1765,7 +1901,18 @@ function crmCustomerArrangementLabel(value) {
           var fileName = document.createElement("p");
           fileName.className = "cb-image-preview-name";
           fileName.textContent = name;
-          card.appendChild(fileName);
+          fileName.title = name;
+          var fileDetails = document.createElement("div");
+          fileDetails.className = "cb-image-preview-details";
+          fileDetails.appendChild(fileName);
+          var fileBytes = Number(attachment.size || attachment.file_size || 0);
+          if (fileBytes > 0) {
+            var fileSize = document.createElement("span");
+            fileSize.className = "cb-image-preview-size";
+            fileSize.textContent = formatFeedbackFileSize(fileBytes);
+            fileDetails.appendChild(fileSize);
+          }
+          card.appendChild(fileDetails);
           attachmentList.appendChild(card);
         });
         feedbackReadOnly.append(attachmentHeading, attachmentList);
@@ -1936,7 +2083,6 @@ function crmCustomerArrangementLabel(value) {
          (same data My Inquiries shows in its own rows), so join them like the staff booking view does. */
       setText("cbVenue", crmFormatReadOnlyAddress(record, arrangement).full);
       setText("cbSchedule", schedule);
-      setText("cbPackage", first(record, ["package_name", "package"]));
       setText("cbRequests", first(record, ["special_requests", "notes", "dietary_requirements"]));
       /* Contact Person = the customer's own details. */
       setText("cbContactName", first(contact, ["name", "full_name"]) || first(record, ["contact_name", "customer_name"]));
@@ -2291,7 +2437,9 @@ function crmCustomerArrangementLabel(value) {
       var matched = false;
       if (preferredId) {
         var match = rows.findIndex(function (record) {
-          return asText(first(record, ["booking_id", "id", "booking_ref", "reference"])) === String(preferredId);
+          return ["booking_id", "id", "booking_ref", "reference"].some(function (key) {   // a booking id or a booking reference
+            return asText(first(record, [key])) === String(preferredId);
+          });
         });
         if (match < 0) {   // the Home card had no booking id: fall back to the event name
           match = rows.findIndex(function (record) {
@@ -2305,7 +2453,8 @@ function crmCustomerArrangementLabel(value) {
         if (typeof window.crmNavigationUnavailable === "function") window.crmNavigationUnavailable("booking");
         return;
       }
-      selectBooking(rows[index], index, openFeedback);
+      selectBooking(rows[index], index, openFeedback || (matched && wantDetail));
+      wantDetail = false;
       var chosenBtn = list.querySelector(".cb-booking-button.is-active");
       if (matched && chosenBtn && chosenBtn.scrollIntoView) chosenBtn.scrollIntoView({ block: "nearest" });
       if (openFeedback) { openFeedbackTab(); wantFeedbackId = ""; }
@@ -2500,8 +2649,13 @@ function crmCustomerArrangementLabel(value) {
       wantFeedbackId = sessionStorage.getItem("crmOpenFeedbackBooking") || "";
       sessionStorage.removeItem("crmOpenFeedbackBooking");
     } catch (error) { wantFeedbackId = ""; }
+    // Coming from the bell: the "How was your event?" notification also opens that booking on its Feedback tab.
+    if (!wantFeedbackId && window.crmPendingFeedbackBookingRef) wantFeedbackId = String(window.crmPendingFeedbackBookingRef);
+    window.crmPendingFeedbackBookingRef = null;
     var wantBookingRef = window.crmPendingBookingRef || "";
     window.crmPendingBookingRef = null;
+    var wantDetail = !!window.crmPendingBookingDetail;   // from the Inbox "View Payment Details" button
+    window.crmPendingBookingDetail = false;
     // Coming from Home "Payment Details": open the Payment tab.
     var wantTab = "";
     try {
@@ -2686,6 +2840,13 @@ function crmCustomerArrangementLabel(value) {
     var inquiries = [];
     var csrfToken = "";   // sent with Accept / Decline of a quotation
     var keepIndex = -1;    // after answering a quotation, reload the list but stay on the same inquiry + Quotation tab
+    var keepKey = "";      // ...found again by its id / reference, because the list is re-sorted (a cancelled or declined inquiry moves to the bottom)
+    function inquiryKey(record) {
+      var id = firstValue(record, ["lead_id", "inquiry_id", "id"]);
+      if (id !== undefined && id !== null && String(id) !== "") return "id:" + String(id);
+      var ref = firstValue(record, ["inquiry_ref", "reference", "inquiry_reference"]);
+      return ref ? "ref:" + String(ref) : "";
+    }
     var keepTab = "";
 
     function showState(message, isError, canRetry) {
@@ -2863,8 +3024,6 @@ function crmCustomerArrangementLabel(value) {
         var pax = asText(firstValue(record, ["pax", "expected_guests"]));
         if (pax) grid.appendChild(avField("Number of Guests", pax + " pax"));
       }
-      var pkg = asText(firstValue(record, ["package_name", "package"]));
-      if (pkg) { var pkgBox = avField("Package", pkg); pkgBox.className = "is-wide"; grid.appendChild(pkgBox); }
       info.appendChild(grid);
 
       var split = make("div", "av-d-split");
@@ -2928,8 +3087,9 @@ function crmCustomerArrangementLabel(value) {
         if (!window.bootstrap || !window.bootstrap.Modal) { resolve(window.confirm(opts.message)); return; }
         var d = openDialog(
           '<h5 class="modal-title mb-2" data-t></h5><p class="modal-delete-text mb-4" data-m></p>' +
-          '<div class="d-flex justify-content-end gap-2"><button type="button" class="btn modal-btn-white px-3" data-no>Cancel</button>' +
-          '<button type="button" class="btn modal-btn-save px-3" data-ok></button></div>'
+          '<div class="d-flex justify-content-end align-items-center gap-3">' +
+          '<button type="button" class="btn modal-btn-cancel px-3" data-no>Cancel</button>' +
+          '<button type="button" class="btn ' + (opts.danger ? "modal-btn-danger" : "modal-btn-save") + ' px-3" data-ok></button></div>'
         );
         d.el.querySelector("[data-t]").textContent = opts.title;
         d.el.querySelector("[data-m]").textContent = opts.message;
@@ -3004,6 +3164,20 @@ function crmCustomerArrangementLabel(value) {
       body.set("csrf_token", csrfToken);
       if (reason) body.set("reason", reason);
       return fetch(API + "?action=quotation_respond", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { Accept: "application/json", "X-CSRF-Token": csrfToken },
+        body: body
+      }).then(parseResponse);
+    }
+
+    /* Customer cancels her own inquiry (only before a quotation has been sent). Needs action=cancel in customer-inquiries-api.php. */
+    function cancelInquiry(record, reason) {
+      var body = new FormData();
+      body.set("inquiry_ref", asText(firstValue(record, ["inquiry_ref", "reference", "inquiry_reference"])));
+      body.set("csrf_token", csrfToken);
+      if (reason) body.set("reason", reason);
+      return fetch(API + "?action=cancel", {
         method: "POST",
         credentials: "same-origin",
         headers: { Accept: "application/json", "X-CSRF-Token": csrfToken },
@@ -3146,6 +3320,7 @@ function crmCustomerArrangementLabel(value) {
       var paid = !!record.booking;
       var finishResponse = function (json) {
         keepIndex = inquiries.indexOf(record);
+        keepKey = inquiryKey(record);
         keepTab = "quote";
         showToast((json && json.message) || "Done.");
         loadInquiries();
@@ -3175,7 +3350,7 @@ function crmCustomerArrangementLabel(value) {
       if (status === "Sent" && !expired && quotation.quotation_id) {
         var accept = make("button", "ci-btn-primary", "Accept quotation");
         accept.type = "button";
-        var decline = make("button", "ci-btn-outline", "Decline");
+        var decline = make("button", "ci-btn-outline ci-btn-decline", "Decline");
         decline.type = "button";
         var busy = function (on) { accept.disabled = on; decline.disabled = on; };
         var finish = finishResponse;
@@ -3248,10 +3423,49 @@ function crmCustomerArrangementLabel(value) {
       } else if (status === "Accepted") {
         quotePanel.appendChild(make("div", "ci-note", "You accepted this quotation. Pay the " + peso(quotation.deposit_amount) + " deposit online (GCash or Maya) to confirm your booking."));
       } else if (status === "Declined") {
-        quotePanel.appendChild(make("div", "ci-note", "You declined this quotation or asked for changes. The catering team will send a revised version."));
+        // a closed inquiry already shows its message on the Details tab, so only an open one gets a note here
+        if (!/declin|cancel/i.test(asText(firstValue(record, ["status", "stage"])))) {
+          quotePanel.appendChild(make("div", "ci-note", "You declined this quotation or asked for changes. The catering team will send a revised version."));
+        }
       } else if (expired) {
         quotePanel.appendChild(make("div", "ci-note", "This quotation has expired. Please message the catering team for a new one."));
       }
+    }
+
+    /* "Cancel inquiry" sits in the tab row (visible on Details and Quotation) while Sales Staff has not sent a quotation yet.
+       Once a quotation exists the customer answers it with Accept / Decline instead, so the button is removed. */
+    function renderCancelAction(record) {
+      var old = page.querySelector("#ciCancelInquiry");
+      if (old) old.remove();
+      var tabs = page.querySelector(".ci-tabs");
+      var stageNow = asText(firstValue(record, ["status", "stage"])).toLowerCase();
+      if (!tabs || record.booking || record.quotation || record.quote || /declin|cancel|confirm|complet/.test(stageNow)) return;
+      var btn = make("button", "btn modal-btn-danger ms-auto align-self-center", "Cancel inquiry");   // ms-auto keeps it at the right end; the rest is #ciCancelInquiry in all-pages.css
+      btn.type = "button";
+      btn.id = "ciCancelInquiry";
+      btn.addEventListener("keydown", function (event) { event.stopPropagation(); });   // arrow keys switch tabs, not this button
+      btn.addEventListener("click", function () {
+        confirmDialog({
+          title: "Cancel this inquiry?",
+          message: "The catering team has not sent a quotation yet. Cancelling closes this inquiry. You are welcome to send a new inquiry anytime.",
+          confirmText: "Cancel inquiry",
+          danger: true
+        }).then(function (ok) {
+          if (!ok) return;
+          btn.disabled = true;
+          cancelInquiry(record, "").then(function (json) {
+            keepIndex = inquiries.indexOf(record);
+            keepKey = inquiryKey(record);
+            keepTab = quotePanel && !quotePanel.hidden ? "quote" : "details";
+            showToast((json && json.message) || "Your inquiry was cancelled.");
+            loadInquiries();
+          }).catch(function (error) {
+            btn.disabled = false;
+            showToast(error.message || "Could not cancel the inquiry.", 4500, "error");
+          });
+        });
+      });
+      tabs.appendChild(btn);
     }
 
     function openBooking(booking) {
@@ -3332,6 +3546,7 @@ function crmCustomerArrangementLabel(value) {
       renderBookingBanner(record);
       renderDetails(record);
       renderQuote(record);
+      renderCancelAction(record);
       activateTab(record.booking ? "quote" : "details");
       if (mobileDetail) page.setAttribute("data-ci-view", "detail");
     }
@@ -3378,7 +3593,8 @@ function crmCustomerArrangementLabel(value) {
         inquiryCount.textContent = rows.length + (rows.length === 1 ? " inquiry" : " inquiries");
       }
       if (!rows.length) {
-        var pendingMissing = !!(window.crmPendingInquiryRef || window.crmPendingInquiryId);
+        var pendingMissing = !!(window.crmPendingInquiryRef || window.crmPendingInquiryId || window.crmPendingInquiryChatId);
+        window.crmPendingInquiryChatId = null;
         window.crmPendingInquiryRef = null;
         window.crmPendingInquiryId = null;
         window.crmPendingInquiryTab = null;
@@ -3393,20 +3609,30 @@ function crmCustomerArrangementLabel(value) {
       page.setAttribute("data-ci-view", "list");
       var pendingInquiry = window.crmPendingInquiryRef || "";
       var pendingId = window.crmPendingInquiryId || "";
-      var pendingAt = pendingInquiry || pendingId ? rows.findIndex(function (record) {
-        return (pendingId && String(firstValue(record, ["lead_id", "inquiry_id", "id"])) === String(pendingId)) ||
+      var pendingChat = window.crmPendingInquiryChatId || "";   // from the Inbox "View Quotation" button
+      var pendingAt = pendingInquiry || pendingId || pendingChat ? rows.findIndex(function (record) {
+        return (pendingChat && String(record.conversation_id) === String(pendingChat)) ||
+          (pendingId && String(firstValue(record, ["lead_id", "inquiry_id", "id"])) === String(pendingId)) ||
           (pendingInquiry && String(firstValue(record, ["inquiry_ref", "reference", "inquiry_reference"])) === String(pendingInquiry));
       }) : -1;
-      var hasPending = pendingInquiry || pendingId;
+      var hasPending = pendingInquiry || pendingId || pendingChat;
+      window.crmPendingInquiryChatId = null;
       window.crmPendingInquiryRef = null;
       window.crmPendingInquiryId = null;
-      var pick = pendingAt >= 0 ? pendingAt : (keepIndex >= 0 && rows[keepIndex] ? keepIndex : 0);
-      selectInquiry(rows[pick], pick, pendingAt >= 0);
+      // stay on the inquiry that was just answered / cancelled, wherever the new sort order put it
+      var keptAt = keepKey ? rows.findIndex(function (record) { return inquiryKey(record) === keepKey; }) : -1;
+      var pick = pendingAt >= 0 ? pendingAt : (keptAt >= 0 ? keptAt : (keepIndex >= 0 && rows[keepIndex] ? keepIndex : 0));
+      selectInquiry(rows[pick], pick, pendingAt >= 0 || keptAt >= 0);
+      if (pendingAt < 0 && keptAt >= 0) {
+        var keptCard = page.querySelector('.ci-card[data-ci-index="' + keptAt + '"]');
+        if (keptCard && keptCard.scrollIntoView) keptCard.scrollIntoView({ block: "nearest" });   // it moved down the list: scroll to it
+      }
       if (pendingAt >= 0 && window.crmPendingInquiryTab === "quote") activateTab("quote");
       window.crmPendingInquiryTab = null;
       if (hasPending && pendingAt < 0 && typeof window.crmNavigationUnavailable === "function") window.crmNavigationUnavailable("inquiry");
       if (keepTab) { activateTab(keepTab); keepTab = ""; }
       keepIndex = -1;
+      keepKey = "";
     }
 
     function loadInquiries() {
@@ -3506,7 +3732,7 @@ function crmCustomerArrangementLabel(value) {
         var payload;
         var responseText = await response.text();
         try { payload = responseText ? JSON.parse(responseText) : {}; }
-        catch (error) { throw new Error("Inbox API returned non-JSON (HTTP " + response.status + "). Check customer-inbox-api.php and its response format."); }
+        catch (error) { throw new Error(response.status === 413 ? "Your attachments are too large to upload. Each attachment must be 25 MB or smaller. Please remove or replace the large file and try again." : "Inbox API returned non-JSON (HTTP " + response.status + "). Check customer-inbox-api.php and its response format."); }
         if (!response.ok || !payload || typeof payload !== "object" || payload.success === false || payload.error) {
           throw new Error((payload && (payload.message || payload.error)) || "Request failed (HTTP " + response.status + ").");
         }
@@ -3668,6 +3894,18 @@ function crmCustomerArrangementLabel(value) {
       if (oldTitle) oldTitle.replaceWith(row); else header.prepend(row);
     })();
 
+    // count pill on an Inbox tab (same .mi-count pill as the Admin / Manager inbox tabs)
+    function setTabCount(tabSelector, records) {
+      var tab = $(tabSelector);
+      if (!tab) return;
+      var badge = tab.querySelector(".mi-count");
+      if (!badge) { badge = make("span", "mi-count mi-count--warn"); tab.append(badge); }
+      var total = records.filter(function (r) { return Number(value(r, ["unread_count", "unread"], 0)) > 0; }).length;
+      badge.textContent = total > 99 ? "99+" : String(total);
+      badge.title = total + " unread";
+      badge.hidden = total === 0;
+    }
+
     function renderConversations() {
       var list = $("#cibConversationList");
       var query = $("#cibConversationSearch").value.trim().toLowerCase();
@@ -3697,6 +3935,7 @@ function crmCustomerArrangementLabel(value) {
       countNode.classList.add("stage-pill", "stage-won");
       countNode.textContent = unreadTotal + " Unread";
       countNode.hidden = unreadTotal === 0;
+      setTabCount("#cibMessagesTab", state.conversations);
       if (!filtered.length && query) setNoResults($("#cibConversationState"), "Try a different search term.");
       else setState($("#cibConversationState"), state.conversations.length ? "No conversations match your search." : "No conversations yet.", !filtered.length && !showEmpty);
       filtered.forEach(function (item) {
@@ -3724,6 +3963,7 @@ function crmCustomerArrangementLabel(value) {
       var list = $("#cibTicketList");
       var query = $("#cibTicketSearch").value.trim().toLowerCase();
       list.replaceChildren();
+      setTabCount("#cibConcernsTab", state.tickets);
       var filtered = state.tickets.filter(function (ticket) {
         return [value(ticket, ["subject", "title", "concern"]), value(ticket, ["status", "state"])].join(" ").toLowerCase().includes(query);
       });
@@ -3779,7 +4019,29 @@ function crmCustomerArrangementLabel(value) {
         row.append(make("strong", "", value(quote, [key])));
         card.append(row);
       });
+      /* "View Quotation": opens this chat's inquiry on the Quotation tab, where the customer can accept, decline or request changes */
+      var chatId = state.conversationId;
+      if (chatId) {
+        var waiting = /\bsent\b/i.test(String(value(quote, ["status"], "") || value(quote, ["title", "name"], "")));
+        var viewRow = make("div", "cib-quote-line");
+        viewRow.append(make("span", "", waiting ? "Accept, decline, or request changes" : "See this in My Inquiries"));
+        var view = make("button", "cib-primary flex-shrink-0 text-nowrap align-self-center", "View Quotation");
+        view.type = "button";
+        view.addEventListener("click", function () { cibOpenQuotation(chatId); });
+        viewRow.append(view);
+        card.append(viewRow);
+      }
       return card;
+    }
+
+    /* Opens My Inquiries on the Quotation tab of the inquiry that owns this chat (the inquiry list carries its conversation_id). */
+    function cibOpenQuotation(chatId) {
+      window.crmPendingInquiryChatId = String(chatId);
+      window.crmPendingInquiryTab = "quote";
+      var link = document.querySelector(".sidebar-nav a[onclick*=\"customer-inquiries.html\"]");
+      if (link) link.click();
+      else if (typeof window.loadPage === "function") window.loadPage("customer-inquiries.html");
+      else window.location.href = "index.php?crm_page=customer-inquiries.html";
     }
 
     /* "Request Full Payment" card (same card classes as the quotation card): amount, due date and a Pay Now button
@@ -3813,7 +4075,31 @@ function crmCustomerArrangementLabel(value) {
         payRow.append(pay);
         card.append(payRow);
       }
+      /* "View Payment Details": opens this booking in My Bookings on the Payment Details tab */
+      var bookingKey = value(p, ["booking_id", "booking_ref", "event_name"]);
+      if (bookingKey) {
+        var viewRow = make("div", "cib-quote-line");
+        viewRow.append(make("span", "", "See your balance"));
+        var view = make("button", "cib-primary flex-shrink-0 text-nowrap align-self-center", "View Payment Details");
+        view.type = "button";
+        view.addEventListener("click", function () { cibOpenPaymentDetails(bookingKey); });
+        viewRow.append(view);
+        card.append(viewRow);
+      }
       return card;
+    }
+
+    /* Opens My Bookings on the Payment Details tab of one booking (same saved values the Home "Payment Details" button uses). */
+    function cibOpenPaymentDetails(bookingKey) {
+      try {
+        sessionStorage.setItem("crmOpenBookingId", String(bookingKey));
+        sessionStorage.setItem("crmOpenBookingTab", "#tab-payment-details");
+      } catch (error) { /* the bookings page still opens */ }
+      window.crmPendingBookingDetail = true;   // phones: show the booking itself, not only the list
+      var link = document.querySelector(".sidebar-nav a[onclick*=\"customer-bookings.html\"]");
+      if (link) link.click();
+      else if (typeof window.loadPage === "function") window.loadPage("customer-bookings.html");
+      else window.location.href = "index.php?crm_page=customer-bookings.html";
     }
 
     /* Opens My Bookings on the Feedback tab of one booking (the sidebar link is clicked, like the Home page buttons do). */
@@ -4047,10 +4333,7 @@ function crmCustomerArrangementLabel(value) {
           if (match) await selectConversation(String(value(match, ["conversation_id", "id"])));
           else if (typeof window.crmNavigationUnavailable === "function") window.crmNavigationUnavailable("conversation");
         }
-        if (!pendingTried && !state.conversationId && state.conversations.length && !isPhone()) {
-          var firstId = value(state.conversations[0], ["conversation_id", "id"]);
-          if (firstId) await selectConversation(String(firstId));
-        }
+        if (!pendingTried) await openFirstConversation();
       } catch (error) {
         state.conversations = [];
         state.conversationsLoaded = true;
@@ -4060,6 +4343,21 @@ function crmCustomerArrangementLabel(value) {
         return [];
       }
       return state.conversations;
+    }
+
+    /* Desktop opens the newest chat by itself, but only on the visible tab, so a hidden one stays unread. */
+    async function openFirstConversation() {
+      if ($("#cibMessagesTab").getAttribute("aria-selected") !== "true" || isPhone()) return;
+      if (state.conversationId || !state.conversations.length) return;
+      var firstId = value(state.conversations[0], ["conversation_id", "id"]);
+      if (firstId) await selectConversation(String(firstId));
+    }
+
+    async function openFirstTicket() {
+      if ($("#cibConcernsTab").getAttribute("aria-selected") !== "true" || isPhone()) return;
+      if (state.ticketId || !state.tickets.length) return;
+      var firstId = value(state.tickets[0], ["ticket_id", "id"]);
+      if (firstId) await selectTicket(String(firstId));
     }
 
     async function selectConversation(id) {
@@ -4110,10 +4408,7 @@ function crmCustomerArrangementLabel(value) {
           if (match) await selectTicket(String(value(match, ["ticket_id", "id"])));
           else if (typeof window.crmNavigationUnavailable === "function") window.crmNavigationUnavailable("ticket");
         }
-        if (!pendingTried && !state.ticketId && state.tickets.length && !isPhone()) {
-          var firstId = value(state.tickets[0], ["ticket_id", "id"]);
-          if (firstId) await selectTicket(String(firstId));
-        }
+        if (!pendingTried) await openFirstTicket();
       } catch (error) { showError(stateNode, error, loadTickets); }
     }
 
@@ -4162,8 +4457,8 @@ function crmCustomerArrangementLabel(value) {
       });
     }
 
-    $("#cibMessagesTab").addEventListener("click", function () { setActiveTab("messages"); });
-    $("#cibConcernsTab").addEventListener("click", function () { setActiveTab("concerns"); });
+    $("#cibMessagesTab").addEventListener("click", function () { setActiveTab("messages"); openFirstConversation(); });
+    $("#cibConcernsTab").addEventListener("click", function () { setActiveTab("concerns"); openFirstTicket(); });
     $("#cibConversationSearch").addEventListener("input", renderConversations);
     $("#cibTicketSearch").addEventListener("input", renderTickets);
 
@@ -4322,22 +4617,24 @@ function crmCustomerArrangementLabel(value) {
         card.append(details, remove); ticketAttachmentPreviews.appendChild(card);
       });
       if (ticketFiles.length < 4) {
-        var add = document.createElement("button"); add.type = "button"; add.className = "cb-image-add"; add.innerHTML = '<i class="bi bi-plus-lg" aria-hidden="true"></i><span>Add Files</span><small>' + (4 - ticketFiles.length) + ' slot' + (ticketFiles.length === 3 ? '' : 's') + ' remaining</small>';
+        var add = document.createElement("button"); add.type = "button"; add.className = "cb-image-add"; add.innerHTML = '<i class="bi bi-plus-lg" aria-hidden="true"></i><span>Add Files</span><small>' + (4 - ticketFiles.length) + ' attachment' + (ticketFiles.length === 3 ? '' : 's') + ' remaining</small>';
         add.addEventListener("click", function () { ticketAttachmentInput.click(); }); ticketAttachmentPreviews.appendChild(add);
       }
-      if (ticketAttachmentCount) ticketAttachmentCount.textContent = ticketFiles.length + " of 4 files selected";
+      if (ticketAttachmentCount) ticketAttachmentCount.textContent = ticketFiles.length + " of 4 attachments selected";
+      /* Tell the customer the rules up front (an upload error stays visible until the next change). */
+      if (ticketAttachmentMessage && ticketAttachmentMessage.className.indexOf("is-error") === -1) { ticketAttachmentMessage.textContent = "JPG, PNG, WebP, MP4 or WebM \u00B7 up to 25 MB per attachment"; ticketAttachmentMessage.className = "cb-image-message"; }
     }
     if (ticketAttachmentInput) ticketAttachmentInput.addEventListener("change", function () {
       if (ticketAttachmentMessage) { ticketAttachmentMessage.textContent = ""; ticketAttachmentMessage.className = "cb-image-message"; }
       var added = Array.from(ticketAttachmentInput.files || []);
-      if (ticketFiles.length + added.length > 4 && ticketAttachmentMessage) { ticketAttachmentMessage.textContent = "You can attach up to four files."; ticketAttachmentMessage.className = "cb-image-message is-error"; }
+      if (ticketFiles.length + added.length > 4 && ticketAttachmentMessage) { ticketAttachmentMessage.textContent = "You can attach up to 4 attachments."; ticketAttachmentMessage.className = "cb-image-message is-error"; }
       added.forEach(function (file) {
         if (ticketFiles.length >= 4) return;
         var ext = (file.name.split(".").pop() || "").toLowerCase(), mime = file.type.toLowerCase();
         var image = ["image/jpeg", "image/png", "image/webp"].includes(mime) && ["jpg", "jpeg", "png", "webp"].includes(ext);
         var video = (mime === "video/mp4" && ext === "mp4") || (mime === "video/webm" && ext === "webm");
         if (!image && !video) { if (ticketAttachmentMessage) { ticketAttachmentMessage.textContent = "Only JPG, PNG, WebP, MP4, and WebM files are allowed."; ticketAttachmentMessage.className = "cb-image-message is-error"; } return; }
-        if (file.size > (video ? 50 : 25) * 1048576) { if (ticketAttachmentMessage) { ticketAttachmentMessage.textContent = (video ? "Videos" : "Images") + " must be " + (video ? "50" : "25") + " MB or smaller."; ticketAttachmentMessage.className = "cb-image-message is-error"; } return; }
+        if (file.size > 25 * 1048576) { if (ticketAttachmentMessage) { ticketAttachmentMessage.textContent = file.name + " is larger than 25 MB. Each attachment must be 25 MB or smaller."; ticketAttachmentMessage.className = "cb-image-message is-error"; } return; }
         ticketFiles.push(file);
       });
       ticketAttachmentInput.value = ""; renderTicketAttachments();
@@ -4443,6 +4740,7 @@ function crmCustomerArrangementLabel(value) {
     function clearTicketForm() {
       ticketForm.reset();
       ticketFiles = [];
+      if (ticketAttachmentMessage) { ticketAttachmentMessage.textContent = ""; ticketAttachmentMessage.className = "cb-image-message"; }
       renderTicketAttachments();
       setState(document.getElementById("cibCreateTicketState"), "", false);
     }

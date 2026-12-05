@@ -193,7 +193,9 @@
       return;
     }
     if (isBooking) {
-      if (/feedback/.test(title)) window.crmPendingFeedbackBookingRef = ref;
+      // The customer's note is titled "How was your event?" (staff get "Feedback requested"): both open the Feedback tab.
+      var feedbackNote = /feedback|how was your event|rate your/.test(title + ' ' + String(item.message || '').toLowerCase());
+      if (feedbackNote) window.crmPendingFeedbackBookingRef = ref;
       else window.crmPendingBookingRef = ref;
       if (role === 'customer' && /payment|deposit|balance|paid/.test(title)) {
         try { sessionStorage.setItem('crmOpenBookingTab', '#tab-payment-details'); } catch (_) {}

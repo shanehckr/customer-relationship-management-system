@@ -688,7 +688,7 @@ function crmRenderOpsDashboard(root, data) {
 
 // ---------- Dashboards (Admin / Manager / Sales / Customer Service): one renderer, data from dashboard-api.php ----------
 // Page names used by the buttons. Edit here if a file name differs in your project.
-const DASH_PAGES = { inbox: "inbox", calendar: "admin-manager-sales-calendar.html", salesInquiries: "sales-inquiries.html", tickets: "ticket.html" };
+const DASH_PAGES = { inbox: "inbox", calendar: "admin-manager-sales-calendar.html", salesInquiries: "sales-inquiries.html", tickets: "ticket.html", managerInquiries: "manager-admin-inquiries.html", managerBookings: "manager-admin-bookings.html", salesBookings: "sales-bookings.html", customers: "manager-admin-customers.html", settings: "settings-pages.html" };
 
 const DASH_BOOKING_COLORS = [["Confirmed", CRM_PALETTE.green], ["Preparing", CRM_PALETTE.blue], ["Ready for Pickup", CRM_PALETTE.teal], ["Out for Delivery", CRM_PALETTE.amber], ["On the Way", CRM_PALETTE.purple], ["Setting Up", CRM_PALETTE.teal], ["Completed", CRM_PALETTE.slate]];
 // The 3 booking services shown in the Admin "Bookings by Service" donut (bright colours so every dot is visible in dark and light mode)
@@ -731,7 +731,7 @@ function dashBookingsTable(rows, { staff }) {
   return '<div class="table-responsive"><table class="table align-middle mb-0 dash-table"><thead><tr>' + head.map((h) => "<th>" + h + "</th>").join("") + "</tr></thead><tbody>" + body + "</tbody></table></div>";
 }
 
-function dashFeed(rows, prefix) {
+function dashFeed(rows, prefix, role) {
   if (!rows.length) return dashEmpty("Nothing yet", "Updates will appear here as they happen.");
   const icon = (t) => {
     t = String(t || "").toLowerCase();
@@ -739,15 +739,42 @@ function dashFeed(rows, prefix) {
   };
   return '<ul class="dash-feed">' + rows.slice(0, 5).map((r) => {
     const who = [r.source_name, r.source_role ? "(" + r.source_role + ")" : ""].filter(Boolean).join(" ");
-    return '<li><div class="dash-feed-main">' +
+    // open what the row is about: booking -> calendar, ticket -> Tickets page, inquiry / quotation -> Inquiries page
+    const ref = String(r.ref || "");
+    let go = "";
+    if (/^BK-/i.test(ref)) go = ' data-dash-booking="' + crmEscape(ref) + '"';
+    else if (/^TCK/i.test(ref)) go = ' data-dash-page="' + crmEscape(DASH_PAGES.tickets) + '" data-dash-ticket="' + crmEscape(ref) + '"';
+    else if (/^INQ-/i.test(ref)) go = ' data-dash-page="' + crmEscape(role === "sales" ? DASH_PAGES.salesInquiries : DASH_PAGES.managerInquiries) + '" data-dash-inquiry="' + crmEscape(ref) + '"';
+    else if (/^QT-(\d+)/i.test(ref)) go = ' data-dash-page="' + crmEscape(role === "sales" ? DASH_PAGES.salesInquiries : DASH_PAGES.managerInquiries) + '" data-dash-inquiry-id="' + ref.match(/^QT-(\d+)/i)[1] * 1 + '"';
+    return '<li' + (go ? ' class="is-link"' + go : "") + '><div class="dash-feed-main">' +
       '<div class="dash-feed-text" title="' + crmEscape(r.text) + '">' + crmEscape(r.text || "—") + "</div>" +
       '<div class="dash-feed-sub">' + crmEscape(prefix + who) + (r.ref ? " · " + crmEscape(r.ref) : "") + " · " + dashStamp(r.at) + "</div></div></li>";
   }).join("") + "</ul>";
 }
 
 // Donut + one legend row per item (zero values included, so every stage/status is always listed).
-function dashDonut(items, caption) {
-  return '<div class="ops-donut-wrap">' + crmOpsDonut(items, "dash", { caption, pct: true }) + "</div>";
+// target = { page, kind }: clicking a slice or legend row opens that page already filtered (see window.crmPendingFilter).
+function dashDonut(items, caption, target) {
+  const go = target ? ' data-dash-go-page="' + crmEscape(target.page) + '" data-dash-go-kind="' + crmEscape(target.kind) + '"' : "";
+  return '<div class="ops-donut-wrap"' + go + ">" + crmOpsDonut(items, "dash", { caption, pct: true }) + "</div>";
+}
+
+// ---- Dashboard -> page filter hand-off. The dashboard sets window.crmPendingFilter = { kind, value };
+// the target page calls crmTakePendingFilter(kind) once after it renders, and applies the value.
+function crmTakePendingFilter(kind) {
+  const p = window.crmPendingFilter;
+  if (!p || p.kind !== kind) return null;
+  window.crmPendingFilter = null;
+  return p;
+}
+// show the chosen value in a filter dropdown's button (e.g. "In Progress" instead of "All Statuses")
+function crmSetFilterLabel(root, menuSelector, text) {
+  const menu = root.querySelector(menuSelector);
+  const dd = menu && menu.closest(".dropdown, [data-av-filter]");
+  const label = dd && dd.querySelector(".custom-dropdown-toggle span");
+  if (!label) return;
+  if (!label.dataset.defaultLabel) label.dataset.defaultLabel = label.textContent.trim();
+  label.textContent = text;
 }
 
 function dashMeters(counts, order, colors, total) {
@@ -782,11 +809,39 @@ function crmRenderDashboard(root, data) {
   const sub = $("dashSub");
   if (sub && DASH_SUB[role]) sub.textContent = DASH_SUB[role](data.user_name || "");
 
+  // ---- stat cards: the whole card is a link. Edit CARD_LINKS to change where a card goes / which filter it applies.
+  const inqPage = role === "sales" ? DASH_PAGES.salesInquiries : DASH_PAGES.managerInquiries;
+  const bkPage = role === "sales" ? DASH_PAGES.salesBookings : DASH_PAGES.managerBookings;
+  const CARD_LINKS = {
+    total_customers: { page: DASH_PAGES.customers },
+    active_employees: { page: DASH_PAGES.settings },
+    active_inquiries: { page: inqPage, kind: "inq-stage", value: "In Progress" },
+    my_active_inquiries: { page: inqPage, kind: "inq-stage", value: "In Progress" },
+    unassigned_inquiries: { page: inqPage, kind: "inq-staff", value: "Unassigned" },
+    pending_quotations: { page: inqPage },
+    upcoming_bookings: { page: bkPage },
+    my_upcoming_bookings: { page: bkPage },
+    open_tickets: { page: DASH_PAGES.tickets, kind: "tk-status", value: "Open" },
+    resolved_this_month: { page: DASH_PAGES.tickets, kind: "tk-status", value: "Resolved" },
+    unread_messages: { page: DASH_PAGES.inbox },
+    requiring_action: { page: DASH_PAGES.inbox },
+  };
+  root.querySelectorAll("[data-metric]").forEach((el) => {
+    const link = CARD_LINKS[el.dataset.metric];
+    const card = el.closest(".dash-stat");
+    if (!link || !card) return;
+    card.classList.add("is-link");
+    card.setAttribute("role", "link");
+    card.tabIndex = 0;
+    card.dataset.dashPage = link.page;
+    if (link.kind) { card.dataset.dashGoKind = link.kind; card.dataset.dashGoValue = link.value; }
+  });
+
   // ---- donuts / pipeline
   const stages = CRM_OPS_INQUIRY.map(([label, color]) => ({ label, color, count: crmInquiryStageCount(data.inquiry_stages, label) }));
-  set("dashInquiryChart", dashDonut(stages, role === "sales" ? "ASSIGNED" : "INQUIRIES"));
+  set("dashInquiryChart", dashDonut(stages, role === "sales" ? "ASSIGNED" : "INQUIRIES", { kind: "inq-stage", page: role === "sales" ? DASH_PAGES.salesInquiries : DASH_PAGES.managerInquiries }));
   const books = DASH_SERVICE_COLORS.map(([label, color]) => ({ label, color, count: num(data.booking_services, label) }));
-  set("dashBookingChart", dashDonut(books, "BOOKINGS"));
+  set("dashBookingChart", dashDonut(books, "BOOKINGS", { kind: "bk-service", page: role === "sales" ? DASH_PAGES.salesBookings : DASH_PAGES.managerBookings }));
 
   // ---- Admin: needs attention
   const pend = list(data.pending_actions);
@@ -799,7 +854,7 @@ function crmRenderDashboard(root, data) {
   const wl = list(data.sales_workload);
   set("dashWorkload", wl.length
     ? '<table class="table align-middle mb-0 dash-table"><thead><tr><th>Staff</th><th class="text-center">Inquiries</th><th class="text-center">Events</th></tr></thead><tbody>' +
-      wl.map((w) => '<tr><td><span class="iq-avatar dash-mini-avatar">' + crmEscape(crmSdInitials(w.name)) + "</span>" + crmEscape(w.name) + '</td><td class="text-center"><b>' + (Number(w.active_inquiries) || 0) + '</b></td><td class="text-center"><b>' + (Number(w.upcoming_bookings) || 0) + "</b></td></tr>").join("") + "</tbody></table>"
+      wl.map((w) => '<tr class="dash-row-link" title="View this staff member\'s inquiries" data-dash-go-page="' + DASH_PAGES.managerInquiries + '" data-dash-go-kind="inq-staff" data-dash-go-value="' + crmEscape(w.name) + '"><td><span class="iq-avatar dash-mini-avatar">' + crmEscape(crmSdInitials(w.name)) + "</span>" + crmEscape(w.name) + '</td><td class="text-center"><b>' + (Number(w.active_inquiries) || 0) + '</b></td><td class="text-center"><b>' + (Number(w.upcoming_bookings) || 0) + "</b></td></tr>").join("") + "</tbody></table>"
     : dashEmpty("No sales staff", "Active Sales Staff accounts will appear here."));
   if (role === "manager") {
     set("dashAttention", '<ul class="dash-actions is-two-line">' + list(data.attention).map((a) =>
@@ -833,8 +888,8 @@ function crmRenderDashboard(root, data) {
     const sTot = Object.values(st).reduce((a, b) => a + (Number(b) || 0), 0), pTot = Object.values(pr).reduce((a, b) => a + (Number(b) || 0), 0);
     const ST = [["Open", CRM_PALETTE.red], ["In Progress", CRM_PALETTE.blue], ["Pending", CRM_PALETTE.amber], ["Resolved", CRM_PALETTE.green]];
     const PR = [["Urgent", CRM_PALETTE.red], ["High", CRM_PALETTE.orange], ["Medium", CRM_PALETTE.yellow], ["Low", CRM_PALETTE.green]];
-    set("dashStatusMeters", dashDonut(ST.map(([label, color]) => ({ label, color, count: Number(st[label]) || 0 })), "TICKETS"));
-    set("dashPriorityMeters", dashDonut(PR.map(([label, color]) => ({ label, color, count: Number(pr[label]) || 0 })), "TICKETS"));
+    set("dashStatusMeters", dashDonut(ST.map(([label, color]) => ({ label, color, count: Number(st[label]) || 0 })), "TICKETS", { kind: "tk-status", page: DASH_PAGES.tickets }));
+    set("dashPriorityMeters", dashDonut(PR.map(([label, color]) => ({ label, color, count: Number(pr[label]) || 0 })), "TICKETS", { kind: "tk-priority", page: DASH_PAGES.tickets }));
     const a = $("dashStatusTotal"); if (a) a.textContent = sTot + " total";
     const b = $("dashPriorityTotal"); if (b) b.textContent = pTot + " total";
 
@@ -846,10 +901,31 @@ function crmRenderDashboard(root, data) {
 
   // ---- bookings + activity (Admin / Manager / Sales)
   if ($("dashBookings")) set("dashBookings", dashBookingsTable(list(data.upcoming_bookings), { staff: role !== "sales" }));
-  if ($("dashActivity")) set("dashActivity", dashFeed(list(data.activity), role === "admin" ? "By " : ""));
+  if ($("dashActivity")) set("dashActivity", dashFeed(list(data.activity), role === "admin" ? "By " : "", role));
 
   // ---- clicks (one handler; root is replaced when the page is reopened)
   root.onclick = (event) => {
+    // donut slice / legend row: open the matching page with that status already selected
+    const chartHit = event.target.closest('[data-ops-chart="dash"]');
+    const goWrap = chartHit && chartHit.closest("[data-dash-go-page]");
+    if (goWrap && typeof window.loadPage === "function") {
+      window.crmPendingFilter = { kind: goWrap.dataset.dashGoKind, value: chartHit.dataset.opsValue };
+      window.loadPage(goWrap.dataset.dashGoPage);
+      return;
+    }
+    // stat card / staff row with a filter: open the page with that filter applied
+    const direct = event.target.closest("[data-dash-go-value]");
+    if (direct && typeof window.loadPage === "function") {
+      window.crmPendingFilter = { kind: direct.dataset.dashGoKind, value: direct.dataset.dashGoValue };
+      window.loadPage(direct.dataset.dashGoPage || direct.dataset.dashPage);
+      return;
+    }
+    // clicking anywhere on an attention row works like its button
+    const rowEl = event.target.closest(".dash-actions li, .dash-attn");
+    if (rowEl && !event.target.closest("button")) {
+      const btn = rowEl.querySelector("[data-dash-page]");
+      if (btn) { btn.click(); return; }
+    }
     const bk = event.target.closest("[data-dash-booking]");
     if (bk) {
       try { sessionStorage.setItem("crmOpenBooking", bk.dataset.dashBooking); } catch (e) {}
@@ -867,8 +943,17 @@ function crmRenderDashboard(root, data) {
       // Sales Staff: Open chat -> that inquiry's conversation in the Inbox; View -> that inquiry on the Inquiries page
       if (page.dataset.dashChat) window.crmPendingChatRef = page.dataset.dashChat;
       if (page.dataset.dashInquiry) window.crmPendingInquiryRef = page.dataset.dashInquiry;
+      if (page.dataset.dashInquiryId) window.crmPendingInquiryId = page.dataset.dashInquiryId;
       window.loadPage(page.dataset.dashPage);
     }
+  };
+}
+
+function crmDashKeys(root) {
+  root.onkeydown = (event) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    const card = event.target.closest(".dash-stat.is-link, .dash-feed li.is-link");
+    if (card) { event.preventDefault(); card.click(); }
   };
 }
 
@@ -899,6 +984,7 @@ async function crmLoadRoleDashboard(root) {
     });
     crmFillProgressBars();
     crmRenderDashboard(root, data);
+    crmDashKeys(root);
   } catch (error) {
     console.error("Unable to load dashboard data:", error);
     root.querySelectorAll("[data-dashboard-table]").forEach((body) => {
@@ -1214,7 +1300,9 @@ function crmInquiryCardHTML(record, canDelete, index, canReassign) {
   const guests = f.guestsNum ? f.guestsNum + " PAX" : "—";
   const initials =
     f.customer.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join("") || "?";
-  const stageClass = CRM_STAGE_CLASS[f.stage.toLowerCase()] || "stage-new";
+  // Same rule as the Sales Staff cards: a Confirmed / Declined / Cancelled inquiry shows its general status.
+  const badgeStage = /^(confirmed|declined|cancelled)$/i.test(f.generalStatus) ? f.generalStatus : f.stage;
+  const stageClass = CRM_STAGE_CLASS[badgeStage.toLowerCase()] || "stage-new";
   const refAttr = crmEscape(f.ref);
   const inqLocation = f.address.full || "—";
 
@@ -1228,7 +1316,7 @@ function crmInquiryCardHTML(record, canDelete, index, canReassign) {
           '<h4 class="iq-customer">' + crmEscape(f.customer) + "</h4>" +
           '<span class="iq-ref">' + refAttr + "</span>" +
         "</div>" +
-        '<span class="stage-pill ' + stageClass + '">' + crmEscape(f.stage) + "</span>" +
+        '<span class="stage-pill ' + stageClass + '">' + crmEscape(badgeStage) + "</span>" +
       "</div>" +
       '<div class="av-title-row"><h4 class="av-title">' + crmEscape(f.title) + "</h4>" +
         '<time class="av-time">' + crmEscape(crmInquiryDate(crmInquiryPick(record, ["submitted_at", "created_at"]))) + "</time></div>" +
@@ -1262,6 +1350,12 @@ function crmInquiryDetailHTML(record) {
   const email = crmInquiryPick(record, ["customer_email", "customer_email_address", "customer_gmail", "email", "email_address", "gmail"]);
   const assigned = crmAvDateTime(crmInquiryPick(record, ["assigned_at", "assignment_date", "claimed_at", "assigned_date"]));
   const staffPhoto = crmInquiryPick(record, ["staff_photo", "assigned_staff_photo"]);
+  // Why the inquiry was closed: the customer's decline reason, or the automatic note when it was cancelled for non-payment.
+  const closedReason = crmInquiryPick(record, ["decline_reason", "cancel_reason", "cancellation_note", "closed_note"]);
+  const closedTitle = /automatic/i.test(closedReason) ? "Automatic Cancellation Note" : /declin/i.test(String(f.generalStatus || "")) ? "Customer's Decline Reason" : "Cancellation Note";
+  const closedCard = closedReason
+    ? '<section class="card iq-detail-card">' + head(closedTitle) + '<div class="iq-notes">' + crmEscape(closedReason) + "</div></section>"
+    : "";
   return (
     '<button type="button" class="iq-back" data-iq-action="back"><i class="bi bi-arrow-left" aria-hidden="true"></i>Back to Inquiries List</button>' +
     '<div class="iq-detail-head">' +
@@ -1291,6 +1385,7 @@ function crmInquiryDetailHTML(record) {
       '<section class="card iq-detail-card">' + head("Customer Notes &amp; Requirements") +
         '<div class="iq-notes">' + (f.notes ? crmEscape(f.notes) : "No notes were added.") + "</div>" +
       "</section>" +
+      closedCard +
     "</div>"
   );
 }
@@ -1359,6 +1454,17 @@ function crmInitManagerInquiries(root) {
       if (!staffNames.includes(name)) staffNames.push(name);
     });
     window.populateDropdown("staffFilterDropdownList", staffNames, "All Staff");
+    // coming from a Dashboard donut: open already filtered by that status
+    const dashFilter = crmTakePendingFilter("inq-stage");
+    if (dashFilter) {
+      filters.stage = String(dashFilter.value).toLowerCase();
+      crmSetFilterLabel(root, "#stagesFilterDropdown", dashFilter.value);
+    }
+    const dashStaff = crmTakePendingFilter("inq-staff");
+    if (dashStaff) {
+      filters.staff = String(dashStaff.value).toLowerCase();
+      crmSetFilterLabel(root, "#staffFilterDropdownList", dashStaff.value);
+    }
     applyFilters();
     // coming from the Inbox ("Open Inquiry Details"): open that inquiry straight away
     const wantInquiryId = window.crmPendingInquiryId;
@@ -1713,9 +1819,6 @@ function crmAvDetailHTML(record, mine) {
         '<span class="stage-pill ' + stageClass + '">' + crmEscape(f.stage) + "</span>" +
         '<span class="av-d-pill' + (unassigned ? " is-warn" : "") + '">' + crmEscape(assignment) + "</span>" +
       "</div>" +
-      (mine
-        ? '<div class="av-d-claim"><button type="button" class="btn csi-outline-btn av-chat" data-av-action="chat"><i class="bi bi-chat" aria-hidden="true"></i>Open Chat</button></div>'
-        : '<div class="av-d-claim"><button type="button" class="btn modal-btn-save av-claim" data-av-action="claim">Claim Inquiry</button><span class="av-claim-msg" id="avClaimMsg" role="status" hidden></span></div>') +
     "</div>" +
     '<section class="card iq-detail-card av-d-card">' +
       '<div class="av-d-card-head"><h3 class="iq-section-title">Event Details</h3><span class="av-d-tag">' + (mine ? "Assigned Inquiry Record" : "Available Inquiry Record") + '</span></div>' +
@@ -1754,7 +1857,9 @@ function crmAvDetailHTML(record, mine) {
     '<section class="card iq-detail-card av-d-card">' +
       '<div class="av-d-card-head"><h3 class="iq-section-title">Selected Menu Items</h3></div>' +
       '<ul class="av-d-menu">' + menu + "</ul>" +
-    "</section>"
+    "</section>" +
+    // Claim sits at the bottom so the staff reads every detail above before claiming
+    '<div class="av-d-claim"><button type="button" class="btn modal-btn-save av-claim" data-av-action="claim">Claim Inquiry</button><span class="av-claim-msg" id="avClaimMsg" role="status" hidden></span></div>'
   );
 }
 // Details screen of an assigned inquiry (Sales Staff > My Inquiries). Everything is read from the API record:
@@ -1881,6 +1986,11 @@ function crmAvMineDetailHTML(record) {
     closed: hasQuote ? previewButton : "",
     unavailable: hasQuote ? previewButton : "",
   }[actionState] || "") + "</div>";
+  // Why the inquiry was closed: the customer's decline reason, or the automatic note when it was cancelled for non-payment.
+  const closedReason = pick(["decline_reason", "cancel_reason", "cancellation_note", "closed_note"]);
+  const closedNote = closedReason
+    ? '<div class="av-d-addr"><span class="av-d-label">' + (/automatic/i.test(closedReason) ? "Automatic Cancellation Note" : /declin/i.test(String(f.generalStatus || "")) ? "Customer's Decline Reason" : "Cancellation Note") + '</span><div class="av-d-note">' + crmEscape(closedReason) + "</div></div>"
+    : "";
   const secF = card("E", "Quotation Information",
     (qStatus ? '<span class="stage-pill ' + qStatusClass + ' av-d-head-pill">' + crmEscape(qStatus) + "</span>" : "") +
       (hasQuote ? '<span class="av-d-total">' + crmEscape(crmAvMoney(qAmountRaw)) + "</span>" : ""),
@@ -1894,7 +2004,7 @@ function crmAvMineDetailHTML(record) {
           field("Quotation Amount", crmEscape(crmAvMoney(qAmountRaw)), "is-green") +
         "</div>" +
         (history ? '<div class="av-d-split"><div><span class="av-d-label">Quotation Version History</span><div class="av-d-versions">' + history + "</div></div></div>" : "")
-      : '<p class="av-d-menu-empty">No quotation has been prepared yet.</p>') + quoteBtns);
+      : '<p class="av-d-menu-empty">No quotation has been prepared yet.</p>') + closedNote + quoteBtns);
 
   // G. Linked Booking (only when a booking exists)
   const b = record.booking && typeof record.booking === "object" ? record.booking : {};
@@ -1962,6 +2072,17 @@ function crmInitSalesAvailable(root) {
   function render(list) {
     records = Array.isArray(list) ? (mine ? crmInquirySort(list) : list.slice()) : [];
     grid.innerHTML = records.map((r, i) => crmAvCardHTML(r, i, mine)).join("");
+    // coming from a Dashboard donut: open already filtered by that stage
+    const dashFilter = crmTakePendingFilter("inq-stage");
+    if (dashFilter) {
+      const dd = root.querySelector('[data-av-filter="stage"]');
+      const want = String(dashFilter.value).toLowerCase();
+      const item = dd && Array.from(dd.querySelectorAll(".custom-dropdown-item")).find((a) => a.textContent.trim().toLowerCase() === want);
+      filters.stage = item && item.dataset.value ? item.dataset.value : want;
+      const label = dd && dd.querySelector(".custom-dropdown-toggle span");
+      if (label) { if (!label.dataset.defaultLabel) label.dataset.defaultLabel = label.textContent.trim(); label.textContent = dashFilter.value; }
+      if (item) item.setAttribute("aria-selected", "true");
+    }
     applyFilters();
     const wantId = window.crmPendingInquiryId;
     const wantRef = window.crmPendingInquiryRef;
@@ -2344,7 +2465,7 @@ function crmBookingPaymentRequestHTML(record, f) {
       field("Pay By", '<span class="iq-value">' + (crmEscape(pr.due_label) || "—") + "</span>") +
       (pr.note ? field("Note", '<span class="iq-value">' + crmEscape(pr.note) + "</span>") : "") +
       '<p class="iq-state" id="bkPayState" hidden></p>' +
-      '<div class="iq-actions"><button type="button" class="btn csi-outline-btn" data-bk-action="payreq-cancel" data-request-id="' + crmEscape(pr.payment_request_id) + '">Cancel Request</button></div>'
+      '<div class="iq-actions"><button type="button" class="btn modal-btn-danger px-4" data-bk-action="payreq-cancel" data-request-id="' + crmEscape(pr.payment_request_id) + '">Cancel Request</button></div>'
     );
   }
   if (!record.can_request_payment) {
@@ -2677,10 +2798,7 @@ function crmInitManagerBookings(root) {
     const items = list.map((x) => {
       const f = x.f;
       const initials = f.customer.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join("") || "?";
-      const photos = x.fb && Array.isArray(x.fb.images)
-        ? x.fb.images.filter((p) => p && p.url).map((p) =>
-            '<a href="' + crmEscape(p.url) + '" target="_blank" rel="noopener"><img src="' + crmEscape(p.url) + '" alt="' + crmEscape(p.name || "Customer photo") + '" loading="lazy"></a>').join("")
-        : "";
+      const photos = x.fb ? crmFeedbackAttachmentsHTML(x.fb.attachments && x.fb.attachments.length ? x.fb.attachments : x.fb.images) : "";
       const comment = x.fb ? String(x.fb.comments || "").trim() : "";
       return '<article class="card iq-card bk-fb-item">' +
         '<div class="bk-fb-top">' + crmAvatarHTML(initials, f.photo) +
@@ -2693,7 +2811,7 @@ function crmInitManagerBookings(root) {
           '<span><i class="bi bi-calendar4" aria-hidden="true"></i> ' + crmEscape(f.eventDate) + "</span>" +
           (hideStaffCard ? "" : '<span><i class="bi bi-person" aria-hidden="true"></i> ' + crmEscape(f.staff) + "</span>") + "</div>" +
         (x.rating ? '<p class="bk-fb-comment' + (comment ? "" : " is-empty") + '">' + (comment ? crmEscape(comment) : "No comments.") + "</p>" : "") +
-        (photos ? '<div class="fb-photos">' + photos + "</div>" : "") +
+        photos +
         '<div class="bk-fb-foot"><span>' + (x.fb && x.fb.created_at ? "Submitted " + crmEscape(crmAvDateTime(x.fb.created_at)) : "Waiting for the customer\u2019s feedback") + "</span>" +
           '<button type="button" class="btn modal-btn-save" style="width:auto;flex:0 0 auto;padding:8px 22px" data-fb-view="' + x.i + '"><i class="bi bi-arrow-right" aria-hidden="true"></i> View</button></div>' +
       "</article>";
@@ -2790,6 +2908,13 @@ function crmInitManagerBookings(root) {
     });
     window.populateDropdown("bkStaffMenu", staffNames, "All Staff");
     renderFeedback();
+    // coming from the Dashboard "Bookings by Service" donut: the page has no service filter, so use the search box
+    const dashFilter = crmTakePendingFilter("bk-service");
+    if (dashFilter && input) {
+      // the cards show the short service name (Pickup / Delivery / On Site Catering), so search for that word
+      const terms = { "customer pickup": "Pickup", "food delivery": "Delivery", "on-site catering": "Catering", "buffet with setup": "Catering" };
+      input.value = terms[String(dashFilter.value).toLowerCase()] || dashFilter.value;
+    }
     applyFilters();
   }
   window.crmRenderBookings = render;
@@ -2910,8 +3035,10 @@ function crmInitManagerBookings(root) {
       const progress = record.progress;
       const next = progress && progress.next;
       if (!next || next.key !== btn.dataset.status) return;
-      const currentIndex = Number(progress.current);
-      const currentLabel = progress.steps[currentIndex] || progress.status_label || "Not started";
+      // step number only: must not reuse "currentIndex", which is the open booking's position in the list
+      const stepIndex = Number(progress.current);
+      // status_label is the step staff really marked ("" until then); before that "current" is the Fully Paid step.
+      const currentLabel = progress.status_label || progress.steps[stepIndex] || "Not started";
       const completesBooking = Array.isArray(progress.keys) && next.key === progress.keys[progress.keys.length - 1];
       crmConfirmBookingProgress(currentLabel, next.label, completesBooking, () =>
         payCall("update_progress", { booking_id: record.booking_id, status: next.key })
@@ -2972,14 +3099,35 @@ function crmInitManagerBookings(root) {
       });
     }
     if (act === "payreq-cancel") {
+      // ask first, so an accidental click does not cancel the request
+      const bf = crmBookingFields(record);
+      const pr = record.payment_request || {};
+      const amount = crmBookingMoney(pr.amount);
       btn.disabled = true;
-      payCall("cancel_request", { request_id: btn.dataset.requestId })
-        .then((data) => {
-          record.payment_request = null;
-          record.can_request_payment = data.can_request_payment !== false;
-          showDetail(currentIndex, true);
-        })
-        .catch((error) => { btn.disabled = false; say(error.message); });
+      crmConfirm({
+        title: "Cancel this payment request?",
+        details: [
+          ["Customer", bf.customer],
+          ["Event", bf.title],
+          ["Pay by", pr.due_label || "—"],
+          ["Amount requested", amount, true]
+        ],
+        note: "Are you sure you want to cancel this full payment request? The **Pay Now** button for it will be removed. You can send a new request afterwards.",
+        message: "Are you sure you want to cancel this full payment request?\nCustomer: " + bf.customer + "\nEvent: " + bf.title + "\nAmount requested: " + amount,   // plain-text fallback if Bootstrap is missing
+        cancelText: "Keep request",
+        confirmText: "Yes, cancel request",
+        danger: true
+      }).then((ok) => {
+        if (!ok) { btn.disabled = false; return; }
+        say("Cancelling the payment request...");
+        payCall("cancel_request", { request_id: btn.dataset.requestId })
+          .then((data) => {
+            record.payment_request = null;
+            record.can_request_payment = data.can_request_payment !== false;
+            showDetail(currentIndex, true);
+          })
+          .catch((error) => { btn.disabled = false; say(error.message); });
+      });
     }
   };
 
@@ -3091,6 +3239,7 @@ function crmInitCsInbox(root) {
     return n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB";
   };
   const isImage = (f) => /^image\//i.test(String(f.mime_type || "")) || /\.(jpe?g|png|gif|webp)$/i.test(String(f.name || f.url || ""));
+  const isVideo = (f) => /^video\//i.test(String(f.mime_type || f.media_type || "")) || /\.(mp4|webm)$/i.test(String(f.name || ""));
   const isResolved = (ticket) => /resolved|closed/i.test(String(ticket && ticket.status));
   const current = () => st.tickets.find((t) => String(t.id) === st.id) || null;
 
@@ -3148,7 +3297,9 @@ function crmInitCsInbox(root) {
     el.feed.innerHTML = messages.map((m) => {
       // Photos are shown as photos (click to enlarge, same look as the other inboxes); other files keep the file card + Download.
       const files = (Array.isArray(m.attachments) ? m.attachments : []).filter((f) => f && f.url).map((f) =>
-        isImage(f)
+        isVideo(f)
+          ? '<div class="sbx-att"><div class="csi-image-card"><video class="csi-image" src="' + crmEscape(f.url) + '" controls playsinline preload="metadata" aria-label="' + crmEscape(f.name || "Video") + '"></video></div></div>'
+        : isImage(f)
           ? '<div class="sbx-att"><a class="sbx-img" href="' + crmEscape(f.url) + '" target="_blank" rel="noopener noreferrer">' +
             '<img src="' + crmEscape(f.url) + '" alt="' + crmEscape(f.name || "Image") + '" loading="lazy"></a></div>'
           : '<div class="csi-file"><span class="tk-icon" aria-hidden="true"><i class="bi bi-paperclip"></i></span>' +
@@ -3528,14 +3679,17 @@ function crmInitManagerInbox(root) {
     // Photos are shown on their own under the message (no bubble around them), the same clean look as the other inboxes.
     // Other files keep the file card + Download inside the bubble.
     const isManagerImage = (f) => /^image\//i.test(String(f.mime_type || "")) || /\.(jpe?g|png|gif|webp)$/i.test(String(f.name || f.url || ""));
+    const isManagerVideo = (f) => /^video\//i.test(String(f.mime_type || f.media_type || "")) || /\.(mp4|webm)$/i.test(String(f.name || ""));
     el.feed.innerHTML = messages.map((m) => {
       const when = messageTime(m.created_at);
       const atts = (Array.isArray(m.attachments) ? m.attachments : []).filter((f) => f && f.url);
       const photos = atts.filter(isManagerImage).map((f) =>
         '<div class="sbx-att"><a class="sbx-img" href="' + crmEscape(f.url) + '" target="_blank" rel="noopener noreferrer">' +
         '<img src="' + crmEscape(f.url) + '" alt="' + crmEscape(f.name || "Image") + '" loading="lazy"></a></div>'
+      ).join("") + atts.filter(isManagerVideo).map((f) =>
+        '<div class="sbx-att"><div class="csi-image-card"><video class="csi-image" src="' + crmEscape(f.url) + '" controls playsinline preload="metadata" aria-label="' + crmEscape(f.name || "Video") + '"></video></div></div>'
       ).join("");
-      const files = atts.filter((f) => !isManagerImage(f)).map((f) =>
+      const files = atts.filter((f) => !isManagerImage(f) && !isManagerVideo(f)).map((f) =>
         '<div class="csi-file"><span class="tk-icon" aria-hidden="true"><i class="bi bi-paperclip"></i></span>' +
         '<div class="csi-file-main"><span class="csi-file-name">' + crmEscape(f.name || "Attachment") + "</span>" +
         (fileSize(f.size) ? '<span class="csi-file-size">File size: ' + crmEscape(fileSize(f.size)) + "</span>" : "") + "</div>" +
@@ -4272,6 +4426,33 @@ function crmDetailKit() {
 // Admin / Manager / Sales Staff). Data comes from record.feedback = { rating, comments, images: [{url, name}], created_at }
 // (saved by customer-bookings-api.php -> booking_feedback). null / rating 0 = the customer has not rated yet.
 const CRM_RATING_LABELS = ["", "Poor", "Fair", "Good", "Very good", "Excellent"];
+/* Customer feedback attachments for the staff side (booking details and the Bookings > Feedback list).
+   Photos and videos use the same card (.cb-image-preview): same thumbnail height, padding and filename line, with long
+   names cut by an ellipsis. Photos open in the in-page viewer; videos open in the same viewer with a working audio player. */
+function crmFeedbackAttachmentsHTML(items) {
+  const files = (Array.isArray(items) ? items : []).filter((i) => i && (i.url || i.file_path));
+  if (!files.length) return "";
+  const cards = files.map((i) => {
+    const rawUrl = String(i.url || i.file_path || "");
+    const url = crmEscape(rawUrl);
+    const name = crmEscape(String(i.name || i.original_name || "Customer attachment"));
+    const video = /video/i.test(String(i.media_type || i.mime_type || "")) || /\.(mp4|webm)(?:$|\?)/i.test(rawUrl);
+    const size = Number(i.size || i.file_size || 0);
+    const sizeLabel = size ? (size < 1048576 ? Math.max(1, Math.round(size / 1024)) + " KB" : (size / 1048576).toFixed(size >= 10485760 ? 0 : 1) + " MB") : "";
+    const media = video
+      ? '<a class="cb-image-preview-media cb-image-preview-video" href="' + url + '" data-fb-video="1" data-fb-name="' + name + '" aria-label="Play ' + name + '">' +
+          '<video src="' + url + '" preload="metadata" playsinline tabindex="-1" aria-hidden="true"></video>' +
+          '<i class="bi bi-play-circle-fill cb-image-preview-play" aria-hidden="true"></i></a>'
+      : '<a class="cb-image-preview-media" href="' + url + '" target="_blank" rel="noopener" aria-label="Enlarge ' + name + '"><img src="' + url + '" alt="' + name + '" loading="lazy"></a>';
+    return '<div class="cb-image-preview cb-feedback-attachment">' + media +
+      '<div class="cb-image-preview-details"><p class="cb-image-preview-name" title="' + name + '">' + name + "</p>" +
+      (sizeLabel ? '<span class="cb-image-preview-size">' + sizeLabel + "</span>" : "") + "</div></div>";
+  }).join("");
+  return '<div class="tk-attachments"><div class="tk-attachments-heading"><span class="iq-label is-caps">Attachments</span>' +
+    '<span class="tk-attachments-count">' + files.length + (files.length === 1 ? " file" : " files") + '</span></div>' +
+    '<div class="cb-image-preview-list fb-photos">' + cards + "</div></div>";
+}
+
 function crmBookingFeedbackHTML(feedback) {
   const { head, field, value } = crmDetailKit();
   const rating = Math.max(0, Math.min(5, Math.round(Number(feedback && feedback.rating) || 0)));
@@ -4280,21 +4461,14 @@ function crmBookingFeedbackHTML(feedback) {
       '<p class="tk-log-empty">The customer has not left feedback for this booking yet.</p></section>';
   }
   const stars = [1, 2, 3, 4, 5].map((n) => '<i class="bi ' + (n <= rating ? "bi-star-fill" : "bi-star") + '" aria-hidden="true"></i>').join("");
-  const attachments = (Array.isArray(feedback.attachments) ? feedback.attachments : (Array.isArray(feedback.images) ? feedback.images : [])).filter((i) => i && (i.url || i.file_path)).map((i) => {
-    const url = crmEscape(i.url || i.file_path);
-    const name = crmEscape(i.name || i.original_name || "Customer attachment");
-    const video = /video/i.test(String(i.media_type || i.mime_type || "")) || /\.(mp4|webm)(?:$|\?)/i.test(String(i.url || i.file_path || ""));
-    return video
-      ? '<video src="' + url + '" controls playsinline preload="metadata" aria-label="' + name + '"></video>'
-      : '<a href="' + url + '" target="_blank" rel="noopener"><img src="' + url + '" alt="' + name + '" loading="lazy"></a>';
-  }).join("");
+  const attachments = crmFeedbackAttachmentsHTML(feedback.attachments && feedback.attachments.length ? feedback.attachments : feedback.images);
   return '<section class="card iq-detail-card">' + head("Customer Feedback") +
     '<div class="tk-contact-grid">' +
       field("Overall Rating", '<span class="iq-value"><span class="fb-stars" role="img" aria-label="' + rating + ' out of 5">' + stars + "</span> " + rating + " of 5 \u00B7 " + CRM_RATING_LABELS[rating] + "</span>") +
       field("Submitted", value(crmAvDateTime(feedback.created_at || ""))) +
       field("Comments", value(String(feedback.comments || "").trim() || "No comments."), "tk-span-all") +
     "</div>" +
-    (attachments ? '<div class="fb-photos">' + attachments + "</div>" : "") +
+    attachments +
   "</section>";
 }
 
@@ -5310,6 +5484,11 @@ function crmInitTicketCards(root) {
   function render(list) {
     records = Array.isArray(list) ? list.slice() : [];
     grid.innerHTML = records.map((r, i) => crmTicketCardHTML(r, i)).join("");
+    // coming from a Dashboard donut (Tickets by Status / Priority): open already filtered
+    const byStatus = crmTakePendingFilter("tk-status");
+    const byPriority = crmTakePendingFilter("tk-priority");
+    if (byStatus) { filters.status = String(byStatus.value).toLowerCase(); crmSetFilterLabel(root, "#statusFilterDropdown", byStatus.value); }
+    if (byPriority) { filters.priority = String(byPriority.value).toLowerCase(); crmSetFilterLabel(root, "#priorityFilterDropdown", byPriority.value); }
     applyFilters();
     // coming from the Inbox ("View Ticket Details"): open that ticket straight away
     const want = window.crmPendingTicketRef;
@@ -6167,9 +6346,13 @@ function crmInitMenuManagement(page) {
     const ph = icon('bi-image mm-media-ph');
     media.appendChild(ph);
     if (item.photo) {
+      // Blurred copy of the photo behind it, so leftover space looks filled while the full photo still shows
+      const bg = el('div', 'mm-media-bg');
+      bg.style.backgroundImage = 'url("' + String(item.photo).replace(/"/g, '%22') + '")';
+      media.appendChild(bg);
       const img = el('img', 'mm-media-img');
       img.src = item.photo; img.alt = item.name; img.loading = 'lazy'; img.decoding = 'async';
-      img.addEventListener('error', () => { img.remove(); media.classList.add('is-missing'); });
+      img.addEventListener('error', () => { img.remove(); bg.remove(); media.classList.add('is-missing'); });
       media.appendChild(img);
     } else media.classList.add('is-missing');
     media.appendChild(el('span', 'mm-price', item.price));
@@ -9987,48 +10170,80 @@ function crmInitCustomers(root) {
   load();
 }
 
-/* Feedback photos: open in an in-page viewer (with an X button) instead of a new browser tab.
-   Works for every <a> inside .fb-photos (Bookings > Feedback list and the booking details). */
+/* Feedback attachments: open in an in-page viewer (with an X button) instead of a new browser tab.
+   Photos: every <a> inside .fb-photos (Bookings > Feedback list, booking details, customer's submitted feedback) and the
+   customer's upload preview (it carries .fb-photos too). Videos: <a data-fb-video> opens the same overlay with a normal video player (controls, sound on). */
 (function () {
   if (window.__crmPhotoViewerLoaded) return;
   window.__crmPhotoViewerLoaded = true;
   var overlay = null;
   function close() {
     if (!overlay) return;
+    var playing = overlay.querySelector("video");
+    if (playing) { playing.pause(); playing.removeAttribute("src"); playing.load(); }   // stop the sound when the viewer closes
     overlay.remove();
     overlay = null;
     document.removeEventListener("keydown", onKey, true);
     document.body.classList.remove("crm-photo-open");
   }
   function onKey(e) { if (e.key === "Escape") { e.preventDefault(); close(); } }
-  function open(url, alt) {
+  function show(media, label) {
     close();
     overlay = document.createElement("div");
     overlay.className = "crm-photo-viewer";
     overlay.setAttribute("role", "dialog");
     overlay.setAttribute("aria-modal", "true");
-    overlay.setAttribute("aria-label", "Photo preview");
+    overlay.setAttribute("aria-label", label);
     var btn = document.createElement("button");
     btn.type = "button";
     btn.className = "crm-photo-close";
-    btn.setAttribute("aria-label", "Close photo");
+    btn.setAttribute("aria-label", "Close preview");
     btn.innerHTML = '<i class="bi bi-x-lg" aria-hidden="true"></i>';
-    var img = document.createElement("img");
-    img.src = url;
-    img.alt = alt || "Customer photo";
     overlay.appendChild(btn);
-    overlay.appendChild(img);
-    overlay.addEventListener("click", function (e) { if (e.target !== img) close(); });
+    overlay.appendChild(media);
+    overlay.addEventListener("click", function (e) { if (e.target !== media) close(); });
     document.body.appendChild(overlay);
     document.body.classList.add("crm-photo-open");
     document.addEventListener("keydown", onKey, true);
     btn.focus();
   }
+  function open(url, alt) {
+    var img = document.createElement("img");
+    img.src = url;
+    img.alt = alt || "Customer photo";
+    show(img, "Photo preview");
+  }
+  function openVideo(url, name) {
+    var video = document.createElement("video");
+    video.className = "crm-photo-video";
+    video.controls = true;
+    video.playsInline = true;
+    video.muted = false;     // never muted: the viewer must play the customer's audio
+    video.volume = 1;
+    video.preload = "auto";
+    video.src = url;
+    video.setAttribute("aria-label", name || "Customer video");
+    show(video, "Video preview");
+    // The click that opened the viewer allows sound autoplay; if a browser still blocks it the controls are right there.
+    var started = video.play();
+    if (started && started.catch) started.catch(function () { /* press play */ });
+  }
   document.addEventListener("click", function (e) {
-    var a = e.target.closest ? e.target.closest(".fb-photos a") : null;
+    var a = e.target.closest ? e.target.closest("a[data-fb-video], .fb-photos a") : null;
     if (!a) return;
     e.preventDefault();
+    if (a.hasAttribute("data-fb-video")) {
+      openVideo(a.getAttribute("href"), a.getAttribute("data-fb-name"));
+      return;
+    }
     var img = a.querySelector("img");
     open(a.getAttribute("href"), img ? img.getAttribute("alt") : "");
   });
+  // Video thumbnails are plain <video> tags; seek a hair past 0 so the first frame is drawn instead of a black box.
+  document.addEventListener("loadedmetadata", function (e) {
+    var v = e.target;
+    if (v && v.tagName === "VIDEO" && v.closest && v.closest(".cb-image-preview-video") && v.currentTime === 0) {
+      try { v.currentTime = 0.1; } catch (err) { /* thumbnail only */ }
+    }
+  }, true);
 })();

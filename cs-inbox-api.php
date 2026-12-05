@@ -161,6 +161,49 @@ function getTicket(AppDatabase $db, $id): array {
     return $rows[0];
 }
 
+/* Ticket attachments created with a new ticket are stored privately (outside the web folder, in crm-private/ticket-attachments),
+   so the browser cannot open them by path. The customer API gives each one a link; this does the same for staff. */
+function ticketAttachmentStorageDir(): string {
+    return dirname(__DIR__, 2) . DIRECTORY_SEPARATOR . 'crm-private' . DIRECTORY_SEPARATOR . 'ticket-attachments';
+}
+
+function ticketAttachmentView(array $attachments, int $ticketId): array {
+    foreach ($attachments as &$file) {
+        if (!is_array($file)) continue;
+        if (!empty($file['stored_name']) && preg_match('/\A[a-f0-9]{32}\.(?:jpg|jpeg|png|webp|mp4|webm)\z/i', (string)$file['stored_name'])) {
+            $file['url'] = 'cs-inbox-api.php?action=ticket_attachment&ticket_id=' . $ticketId . '&file=' . rawurlencode((string)$file['stored_name']);
+        }
+        unset($file['stored_name']);
+    }
+    unset($file);
+    return $attachments;
+}
+
+/** Sends one private ticket attachment to a logged-in staff member (the role check at the top of this file already ran). */
+function serveStaffTicketAttachment(AppDatabase $db): void {
+    $ticket = getTicket($db, $_GET['ticket_id'] ?? 0);
+    $file = (string)($_GET['file'] ?? '');
+    if (!preg_match('/\A[a-f0-9]{32}\.(?:jpg|jpeg|png|webp|mp4|webm)\z/i', $file)) fail('Attachment not found.', 404);
+    $st = $db->prepare('SELECT attachments FROM cib_ticket_messages WHERE ticket_id = ? AND attachments IS NOT NULL ORDER BY id ASC');
+    $st->execute([(int)$ticket['id']]);
+    $allowed = false; $mime = '';
+    foreach ($st->fetchAll() as $row) {
+        foreach ((json_decode((string)$row['attachments'], true) ?: []) as $item) {
+            if (is_array($item) && hash_equals((string)($item['stored_name'] ?? ''), $file)) { $allowed = true; $mime = (string)($item['mime_type'] ?? ''); break 2; }
+        }
+    }
+    $path = ticketAttachmentStorageDir() . DIRECTORY_SEPARATOR . $file;
+    if (!$allowed || !in_array($mime, ['image/jpeg', 'image/png', 'image/webp', 'video/mp4', 'video/webm'], true) || !is_file($path)) fail('Attachment not found.', 404);
+    while (ob_get_level()) ob_end_clean();
+    header('Content-Type: ' . $mime);
+    header('Content-Length: ' . (string)filesize($path));
+    header('X-Content-Type-Options: nosniff');
+    header('Content-Disposition: inline; filename="' . $file . '"');
+    header('Cache-Control: private, no-store');
+    readfile($path);
+    exit;
+}
+
 /** Saves $_FILES['attachments'] and returns [{name,url,mime_type,size}, ...] */
 function saveUploads(string $dir, string $url, int $max, array $allowed): array {
     $saved = [];
@@ -192,7 +235,7 @@ function shapeMessage(array $m, string $customerName): array {
         'is_mine' => $isStaff,
         'sender_type' => $m['sender_type'],
         'sender_name' => $isStaff ? ($m['sender_name'] ?: 'Customer Service Staff') : $customerName,
-        'attachments' => $m['attachments'] ? json_decode($m['attachments'], true) : [],
+        'attachments' => ticketAttachmentView($m['attachments'] ? (array)json_decode($m['attachments'], true) : [], (int)($m['ticket_id'] ?? 0)),
         'created_at' => str_replace(' ', 'T', $m['created_at']),
     ];
 }
@@ -214,7 +257,7 @@ switch ($action) {
         $st->execute([$ticket['id']]);
         $messages = array_map(function ($m) use ($ticket) { return shapeMessage($m, $ticket['customer_name']); }, $st->fetchAll());
         // Opening the conversation marks the customer's messages as read.
-        $db->prepare('UPDATE cib_tickets SET cs_read_at = ? WHERE id = ?')->execute([now(), $ticket['id']]);
+        $db->prepare('UPDATE cib_tickets SET cs_read_at = ?, updated_at = updated_at WHERE id = ?')->execute([now(), $ticket['id']]);
         $ticket['unread'] = 0;
         out(['success' => true, 'ticket' => $ticket, 'messages' => $messages]);
     }
@@ -256,6 +299,11 @@ switch ($action) {
             ]],
         ]);
         out(['success' => true]);
+    }
+
+    case 'ticket_attachment': {
+        if ($isPost) fail('GET required.', 405);
+        serveStaffTicketAttachment($db);
     }
 
     default:
