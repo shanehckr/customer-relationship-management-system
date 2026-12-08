@@ -156,7 +156,6 @@ if ($validToken && $_SERVER["REQUEST_METHOD"] === "POST") {
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
   <link rel="stylesheet" href="all-pages-css/stylesheet-login.css">
   <link rel="stylesheet" href="all-pages-css/toast.css?v=2">
-  <link rel="stylesheet" href="all-pages-css/cookie-consent.css">
   <script src="all-pages-js/theme.js"></script>
   <script>
     if (sessionStorage.getItem('pageTransition') === 'true') {
@@ -434,7 +433,6 @@ if ($validToken && $_SERVER["REQUEST_METHOD"] === "POST") {
       render();
     });
   </script>
-  <script src="all-pages-js/cookie-consent.js" defer></script>
 <script src="all-pages-js/toast.js?v=2"></script>
 </body>
 </html>

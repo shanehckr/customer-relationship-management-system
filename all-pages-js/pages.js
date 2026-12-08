@@ -68,6 +68,7 @@ function crmConfirm(opts) {
     el.className = "modal fade crm-confirm-modal";
     el.tabIndex = -1;
     el.setAttribute("aria-hidden", "true");
+    if (opts.layeredBackdrop) el.classList.add("crm-layered-confirm");
     el.innerHTML =
       '<div class="modal-dialog modal-dialog-centered"><div class="modal-content custom-modal-card">' +
       '<div class="modal-body">' +
@@ -82,6 +83,10 @@ function crmConfirm(opts) {
     document.body.appendChild(el);
     let answer = false;
     const inst = new bootstrap.Modal(el);
+    if (opts.layeredBackdrop) el.addEventListener("shown.bs.modal", function () {
+      const backdrops = document.querySelectorAll("body > .modal-backdrop.show");
+      if (backdrops.length) backdrops[backdrops.length - 1].classList.add("crm-confirm-backdrop");
+    }, { once: true });
     el.querySelector("[data-crm-ok]").addEventListener("click", function () { answer = true; inst.hide(); });
     el.querySelector("[data-crm-cancel]").addEventListener("click", function () { inst.hide(); });
     el.addEventListener("hidden.bs.modal", function () { inst.dispose(); el.remove(); resolve(answer); });
@@ -219,7 +224,6 @@ const CRM_LEAD_STAGES = [
   "New Inquiry",
   "In Progress",
   "In Discussion",
-  "Declined",
   "Cancelled",
 ];
 const CRM_DEAL_STAGES = [
@@ -227,31 +231,40 @@ const CRM_DEAL_STAGES = [
   "Quotation Sent",
   "Negotiation",
   "Confirmed",
-  "Declined",
+  "Cancelled",
 ];
 
 // Conversation status colours: shared by the Sales Staff inbox and the Admin / Manager inbox.
 function crmConversationStatusClass(s) {
-  return /closed|cancel|resolved/i.test(s) ? "stage-new" : /active|open|confirmed/i.test(s) ? "stage-won" : "stage-qualified";
+  return /closed|cancel/i.test(s) ? "crm-status-gray" : /resolved|confirmed/i.test(s) ? "crm-status-green" : "crm-status-blue";
 }
 
 const CRM_STAGE_CLASS = {
-  "new inquiry": "stage-new",
-  "in progress": "stage-qualified",
-  "in discussion": "stage-proposal",
-  "quotation preparation": "stage-new",
-  "quotation sent": "stage-proposal",
-  negotiation: "stage-negotiation",
-  confirmed: "stage-won",
-  completed: "stage-won",
-  declined: "stage-loss",
-  cancelled: "stage-loss",
+  "new inquiry": "crm-status-amber-light",
+  "in progress": "crm-status-blue",
+  "in discussion": "crm-status-blue-light",
+  "quotation preparation": "crm-status-amber-strong",
+  "quotation sent": "crm-status-amber",
+  negotiation: "crm-status-blue-strong",
+  confirmed: "crm-status-green",
+  completed: "crm-status-green-strong",
+  declined: "crm-status-red",
+  cancelled: "crm-status-gray",
+  sent: "crm-status-amber",
+  accepted: "crm-status-green",
+  approved: "crm-status-green",
+  draft: "crm-status-blue",
+  "revised draft": "crm-status-blue-strong",
+  "changes requested": "crm-status-amber",
+  expired: "crm-status-gray",
+  withdrawn: "crm-status-gray",
+  served: "crm-status-green-strong",
   // Accept legacy stage names returned by the API.
-  qualified: "stage-qualified",
-  unqualified: "stage-loss",
-  proposal: "stage-proposal",
-  "closed won": "stage-won",
-  "closed loss": "stage-loss",
+  qualified: "crm-status-blue",
+  unqualified: "crm-status-red",
+  proposal: "crm-status-amber",
+  "closed won": "crm-status-green",
+  "closed loss": "crm-status-red",
 };
 
 // Initialize direct loads and pages inserted by navbar.js.
@@ -307,22 +320,40 @@ function crmDashboardBadge(value, type) {
   const text = String(value ?? "");
   const key = text.toLowerCase();
   const classes = {
-    open: "dashboard-badge--open",
-    pending: "dashboard-badge--pending",
-    resolved: "dashboard-badge--resolved",
-    upcoming: "dashboard-badge--upcoming",
-    "in progress": "dashboard-badge--pending",
-    completed: "dashboard-badge--resolved",
-    cancelled: "dashboard-badge--open",
-    high: "dashboard-badge--open",
-    medium: "dashboard-badge--pending",
-    low: "dashboard-badge--resolved",
+    active: "crm-status-blue",
+    inactive: "crm-status-gray",
+    open: "crm-status-blue",
+    pending: "crm-status-amber",
+    resolved: "crm-status-green",
+    upcoming: "crm-status-blue",
+    "in progress": "crm-status-blue-strong",
+    preparing: "crm-status-blue",
+    "ready for pickup": "crm-status-amber-strong",
+    "out for delivery": "crm-status-blue-light",
+    "on the way": "crm-status-blue-deep",
+    "setting up": "crm-status-blue-strong",
+    confirmed: "crm-status-green",
+    completed: "crm-status-green-strong",
+    cancelled: "crm-status-gray",
+    declined: "crm-status-red",
+    withdrawn: "crm-status-gray",
+    sent: "crm-status-amber",
+    accepted: "crm-status-green",
+    paid: "crm-status-green",
+    unpaid: "crm-status-amber-light",
+    "partially paid": "crm-status-amber",
+    failed: "crm-status-red",
+    expired: "crm-status-gray",
+    high: "crm-status-amber-strong",
+    medium: "crm-status-amber",
+    low: "crm-status-gray",
+    urgent: "crm-status-red",
   };
   if (type === "stage") {
     const stageClass = CRM_STAGE_CLASS[key] || "stage-new";
     return `<span class="stage-pill ${stageClass}">${crmEscape(text)}</span>`;
   }
-  return `<span class="crm-dashboard-badge ${classes[key] || ""}">${crmEscape(text || "—")}</span>`;
+  return `<span class="crm-dashboard-badge ${classes[key] || "crm-status-gray"}">${crmEscape(text || "—")}</span>`;
 }
 function crmDashboardRenderTable(root, name, rows, columns, emptyMessage) {
   const body = root.querySelector(`[data-dashboard-table="${name}"]`);
@@ -495,7 +526,7 @@ function crmRenderSalesDashboard(root, data) {
   const attention = list(data.attention_inquiries);
   $("#sdAttentionCount").textContent = attention.length + " Pending";
   $("#sdAttentionList").innerHTML = attention.length
-    ? attention.map((a) => '<div class="sd-attn"><span class="iq-ref">' + crmEscape(a.inquiry_ref || "—") + '</span><div class="sd-attn-main"><strong>' + crmEscape(a.event_name || a.customer_name || "—") + "</strong><span>" + crmEscape([a.customer_name, a.reason].filter(Boolean).join(" · ")) + "</span></div></div>").join("")
+    ? attention.map((a) => '<div class="sd-attn"><span class="iq-ref">' + crmEscape(a.inquiry_ref || "—") + '</span><div class="sd-attn-main"><strong>' + crmEscape(crmInquiryFields(a).title || a.customer_name || "—") + "</strong><span>" + crmEscape([a.customer_name, a.reason].filter(Boolean).join(" · ")) + "</span></div></div>").join("")
     : '<div class="sd-empty"><strong>All caught up!</strong><span>No assigned inquiries require immediate staff action.</span></div>';
 
   // Upcoming Confirmed Bookings
@@ -543,21 +574,22 @@ function crmRenderSalesDashboard(root, data) {
 
 // ---------- Admin / Manager dashboard (cards, 3 charts, 3 recent lists) ----------
 // ONE chart palette for every dashboard + report (same meaning = same color). Change a color HERE only.
-// red = open / urgent / declined, blue = in progress, amber = pending / waiting, orange = high, yellow = medium,
-// green = resolved / confirmed / low, teal = completed, purple = scheduled, slate / grey = new / closed / none.
-const CRM_PALETTE = { green: "#2bb673", blue: "#3b82f6", amber: "#f59e0b", orange: "#f97316", yellow: "#eab308", red: "#ef4444", teal: "#14b8a6", purple: "#8b5cf6", grey: "#94a3b8", slate: "#64748b" };
+// Status chart colors follow the shared semantics: blue active, green successful, amber pending,
+// red failed, gray cancelled. Shade variants distinguish sequential states without changing meaning.
+const CRM_PALETTE = { green: "#2bb673", greenStrong: "#15803d", blue: "#3b82f6", blueStrong: "#2563eb", blueLight: "#0ea5e9", blueDeep: "#1d4ed8", amber: "#f59e0b", amberStrong: "#d97706", amberLight: "#ca8a04", orange: "#f97316", yellow: "#eab308", red: "#ef4444", teal: "#14b8a6", purple: "#8b5cf6", grey: "#64748b", slate: "#64748b" };
 // Dashboards keep "New Inquiry" (= available inquiries not yet claimed by sales staff) and add "Confirmed".
-const CRM_OPS_INQUIRY = [["In Progress", CRM_PALETTE.blue], ["Confirmed", CRM_PALETTE.green], ["Declined", CRM_PALETTE.red], ["Cancelled", CRM_PALETTE.red]];
+const CRM_OPS_INQUIRY = [["In Progress", CRM_PALETTE.blue], ["Confirmed", CRM_PALETTE.green], ["Cancelled", CRM_PALETTE.grey]];
 // Count for one approved inquiry status; retain the legacy Completed alias for older dashboard payloads.
 function crmInquiryStageCount(src, label) {
   const s = src || {};
-  const n = Number(s[label]);
+  const n = Number(s[label]) || 0;
+  if (label === "Cancelled") return n + (Number(s["Declined"]) || 0); // include legacy terminal inquiries
   if (n) return n;
   return label === "Confirmed" ? Number(s["Completed"]) || 0 : 0;
 }
-const CRM_OPS_BOOKING = [["Confirmed", CRM_PALETTE.blue], ["Preparing", CRM_PALETTE.amber], ["Ready for Pickup", CRM_PALETTE.purple], ["Out for Delivery", CRM_PALETTE.purple], ["On the Way", CRM_PALETTE.purple], ["Setting Up", CRM_PALETTE.purple], ["Completed", CRM_PALETTE.green], ["Cancelled", CRM_PALETTE.red]];
-const CRM_OPS_TICKET = [["Open", CRM_PALETTE.red], ["In Progress", CRM_PALETTE.blue], ["Pending", CRM_PALETTE.amber], ["Resolved", CRM_PALETTE.green]];
-const CRM_OPS_STATUS_CLASS = { "in progress": "stage-qualified", preparing: "stage-proposal", "ready for pickup": "stage-negotiation", "out for delivery": "stage-negotiation", "on the way": "stage-negotiation", "setting up": "stage-negotiation", confirmed: "stage-won", completed: "stage-won", cancelled: "stage-loss", declined: "stage-loss", "new inquiry": "stage-qualified", open: "stage-new", waiting: "stage-proposal", pending: "stage-proposal", resolved: "stage-won", closed: "stage-new" };
+const CRM_OPS_BOOKING = [["Confirmed", CRM_PALETTE.green], ["Preparing", CRM_PALETTE.blue], ["Ready for Pickup", CRM_PALETTE.amberStrong], ["Out for Delivery", CRM_PALETTE.blueLight], ["On the Way", CRM_PALETTE.blueDeep], ["Setting Up", CRM_PALETTE.blueStrong], ["Completed", CRM_PALETTE.greenStrong], ["Cancelled", CRM_PALETTE.grey]];
+const CRM_OPS_TICKET = [["Open", CRM_PALETTE.blue], ["In Progress", CRM_PALETTE.blueLight], ["Pending", CRM_PALETTE.amber], ["Resolved", CRM_PALETTE.green]];
+const CRM_OPS_STATUS_CLASS = { "in progress": "crm-status-blue", preparing: "crm-status-blue", "ready for pickup": "crm-status-amber-strong", "out for delivery": "crm-status-blue-light", "on the way": "crm-status-blue-deep", "setting up": "crm-status-blue-strong", confirmed: "crm-status-green", completed: "crm-status-green-strong", served: "crm-status-green-strong", cancelled: "crm-status-gray", declined: "crm-status-red", "new inquiry": "crm-status-amber-light", open: "crm-status-blue", waiting: "crm-status-amber", pending: "crm-status-amber", resolved: "crm-status-green", closed: "crm-status-gray" };
 const CRM_OPS_PRIORITY_CLASS = { urgent: "stage-loss", high: "stage-proposal", medium: "stage-qualified", low: "stage-new" };
 
 // Bar chart reusing the Sales dashboard grid / axis; every bar can carry its own colour and be clicked to filter.
@@ -600,7 +632,12 @@ function crmOpsDonut(items, chart, opts) {
       }).join("")
     : '<circle cx="60" cy="60" r="' + R + '" fill="none" stroke="rgba(148,163,184,0.35)" stroke-width="16"/>';
   const svg = '<svg class="ops-donut" viewBox="0 0 120 120" aria-hidden="true">' + segs + '<text class="ops-donut-num" x="60" y="62" text-anchor="middle">' + total + '</text><text class="ops-donut-cap" x="60" y="76" text-anchor="middle">' + crmEscape(caption) + '</text></svg>';
-  const legend = items.map((it) => '<li class="ops-hit" data-ops-chart="' + chart + '" data-ops-value="' + crmEscape(it.label) + '"><span class="ops-swatch" style="background:' + it.color + '"></span><span>' + crmEscape(it.label) + '</span><b>' + it.count + "</b>" + (opts.pct ? '<em class="ops-pct">(' + (total ? Math.round(it.count / total * 100) : 0) + "%)</em>" : "") + "</li>").join("");
+  const legend = items.map((it) => {
+    const pct = opts.percentLabels && Object.prototype.hasOwnProperty.call(opts.percentLabels, it.label)
+      ? opts.percentLabels[it.label]
+      : (total ? Math.round(it.count / total * 100) : 0) + "%";
+    return '<li class="ops-hit" data-ops-chart="' + chart + '" data-ops-value="' + crmEscape(it.label) + '"><span class="ops-swatch" style="background:' + it.color + '"></span><span>' + crmEscape(it.label) + '</span><b>' + it.count + "</b>" + (opts.pct ? '<em class="ops-pct">(' + pct + ')</em>' : "") + "</li>";
+  }).join("");
   if (opts.noLegend) return svg;
   return svg + '<ul class="ops-legend">' + legend + "</ul>";
 }
@@ -646,11 +683,11 @@ function crmRenderOpsDashboard(root, data) {
     const active = Object.values(filters).filter(Boolean);
     $("#opsFilterNote").textContent = active.length ? "Filtering by " + active.join(", ") + " (click again to clear)" : "Select a chart bar or segment to filter records";
 
-    const inq = inquiries.filter((r) => matches(r.stage, filters.inquiries));
+    const inq = inquiries.filter((r) => matches(crmInquiryStageName(r.stage), filters.inquiries));
     $("#opsInquiryList").innerHTML = inq.length ? inq.map((r) =>
-      '<div class="ops-row"><div class="ops-main"><div class="ops-title"><strong>' + crmEscape(r.customer_name || "—") + '</strong><span class="ops-dot"></span><span>' + crmEscape(r.event_name || "—") + '</span></div>' +
-      '<div class="ops-meta"><span class="iq-ref">' + crmEscape(r.inquiry_ref || "—") + "</span><span>Event Date: <b>" + crmEscape(crmDashboardDate(r.event_date)) + "</b></span></div></div>" +
-      '<div class="ops-side">' + crmOpsStaff(r.assigned_staff) + crmOpsPill(r.stage, CRM_OPS_STATUS_CLASS) +
+      '<div class="ops-row"><div class="ops-main"><div class="ops-title"><strong>' + crmEscape(r.customer_name || "—") + '</strong><span class="ops-dot"></span><span>' + crmEscape(crmInquiryFields(r).title) + '</span></div>' +
+      '<div class="ops-meta"><span class="iq-ref">' + crmEscape(r.inquiry_ref || "—") + "</span><span>" + crmEscape(crmInquiryFields(r).dateLabel) + ": <b>" + crmEscape(crmDashboardDate(r.event_date)) + "</b></span></div></div>" +
+      '<div class="ops-side">' + crmOpsStaff(r.assigned_staff) + crmOpsPill(crmInquiryStageName(r.stage), CRM_OPS_STATUS_CLASS) +
       '<button type="button" class="ops-link" data-ops-page="manager-admin-inquiries.html">View Details</button></div></div>').join("")
       : empty(filters.inquiries ? "No matching inquiries" : "No inquiries yet", filters.inquiries ? "Try another bar or clear the filter." : "New customer inquiries will appear here.");
 
@@ -690,12 +727,12 @@ function crmRenderOpsDashboard(root, data) {
 // Page names used by the buttons. Edit here if a file name differs in your project.
 const DASH_PAGES = { inbox: "inbox", calendar: "admin-manager-sales-calendar.html", salesInquiries: "sales-inquiries.html", tickets: "ticket.html", managerInquiries: "manager-admin-inquiries.html", managerBookings: "manager-admin-bookings.html", salesBookings: "sales-bookings.html", customers: "manager-admin-customers.html", settings: "settings-pages.html" };
 
-const DASH_BOOKING_COLORS = [["Confirmed", CRM_PALETTE.green], ["Preparing", CRM_PALETTE.blue], ["Ready for Pickup", CRM_PALETTE.teal], ["Out for Delivery", CRM_PALETTE.amber], ["On the Way", CRM_PALETTE.purple], ["Setting Up", CRM_PALETTE.teal], ["Completed", CRM_PALETTE.slate]];
+const DASH_BOOKING_COLORS = [["Confirmed", CRM_PALETTE.green], ["Preparing", CRM_PALETTE.blue], ["Ready for Pickup", CRM_PALETTE.amberStrong], ["Out for Delivery", CRM_PALETTE.blueLight], ["On the Way", CRM_PALETTE.blueDeep], ["Setting Up", CRM_PALETTE.blueStrong], ["Completed", CRM_PALETTE.greenStrong]];
 // The 3 booking services shown in the Admin "Bookings by Service" donut (bright colours so every dot is visible in dark and light mode)
 const DASH_SERVICE_COLORS = [["Customer Pickup", CRM_PALETTE.amber], ["Food Delivery", CRM_PALETTE.green], ["On-site Catering", CRM_PALETTE.blue]];
-const DASH_BOOKING_CLASS = { confirmed: "stage-qualified", preparing: "stage-proposal", "ready for pickup": "stage-negotiation", "out for delivery": "stage-negotiation", "on the way": "stage-negotiation", "setting up": "stage-negotiation", completed: "stage-won", cancelled: "stage-loss" };
+const DASH_BOOKING_CLASS = { confirmed: "crm-status-green", preparing: "crm-status-blue", "ready for pickup": "crm-status-amber-strong", "out for delivery": "crm-status-blue-light", "on the way": "crm-status-blue-deep", "setting up": "crm-status-blue-strong", completed: "crm-status-green-strong", cancelled: "crm-status-gray" };
 const DASH_SUB = {
-  admin: (n) => "Welcome back" + (n ? ", " + n.split(" ")[0] : "") + ". Here is what is happening across the business today.",
+  admin: (n) => "Welcome back" + (n ? ", " + n.split(" ")[0] : "") + ". Here is the current view across the business.",
   manager: (n) => "Welcome back" + (n ? ", " + n.split(" ")[0] : "") + ". Catering operations and sales activity at a glance.",
   sales: (n) => "Welcome back" + (n ? ", " + n.split(" ")[0] : "") + ". Your inquiries and upcoming bookings.",
   "customer-service": (n) => "Welcome back" + (n ? ", " + n.split(" ")[0] : "") + ". Your support tickets and conversations.",
@@ -756,7 +793,16 @@ function dashFeed(rows, prefix, role) {
 // target = { page, kind }: clicking a slice or legend row opens that page already filtered (see window.crmPendingFilter).
 function dashDonut(items, caption, target) {
   const go = target ? ' data-dash-go-page="' + crmEscape(target.page) + '" data-dash-go-kind="' + crmEscape(target.kind) + '"' : "";
-  return '<div class="ops-donut-wrap"' + go + ">" + crmOpsDonut(items, "dash", { caption, pct: true }) + "</div>";
+  const total = items.reduce((sum, item) => sum + item.count, 0);
+  const shares = items.map((item, index) => {
+    const exact = total ? item.count * 1000 / total : 0;
+    return { index, units: Math.floor(exact), remainder: exact - Math.floor(exact) };
+  });
+  let remaining = total ? 1000 - shares.reduce((sum, share) => sum + share.units, 0) : 0;
+  shares.slice().sort((a, b) => b.remainder - a.remainder || a.index - b.index)
+    .slice(0, remaining).forEach((share) => { shares[share.index].units++; });
+  const percentLabels = Object.fromEntries(items.map((item, index) => [item.label, (shares[index].units / 10).toFixed(1) + "%"]));
+  return '<div class="ops-donut-wrap"' + go + ">" + crmOpsDonut(items, "dash", { caption, pct: true, percentLabels }) + "</div>";
 }
 
 // ---- Dashboard -> page filter hand-off. The dashboard sets window.crmPendingFilter = { kind, value };
@@ -867,7 +913,7 @@ function crmRenderDashboard(root, data) {
     const chip = $("dashAttentionChip"); if (chip) chip.textContent = a.length ? a.length + " item" + (a.length > 1 ? "s" : "") : "";
     set("dashAttention", a.length ? a.map((r) => {
       const unread = r.kind === "unread";
-      return dashAttnRow(r.event_name, r.customer_name,
+      return dashAttnRow(crmInquiryFields(r).title, r.customer_name,
         dashRef(r.inquiry_ref) + '<span class="dash-tag ' + (unread ? "is-amber" : "is-blue") + '">' + (unread ? "Customer replied" : "New — not started") + "</span>",
         r.message, dashStamp(r.at), go(unread ? DASH_PAGES.inbox : DASH_PAGES.salesInquiries, unread ? "Open chat" : "View", r.inquiry_ref, unread ? "chat" : "inquiry"));
     }).join("") : dashEmpty("All caught up!", "No inquiries need your action right now."));
@@ -886,7 +932,7 @@ function crmRenderDashboard(root, data) {
 
     const st = data.ticket_statuses || {}, pr = data.ticket_priorities || {};
     const sTot = Object.values(st).reduce((a, b) => a + (Number(b) || 0), 0), pTot = Object.values(pr).reduce((a, b) => a + (Number(b) || 0), 0);
-    const ST = [["Open", CRM_PALETTE.red], ["In Progress", CRM_PALETTE.blue], ["Pending", CRM_PALETTE.amber], ["Resolved", CRM_PALETTE.green]];
+    const ST = [["Open", CRM_PALETTE.blue], ["In Progress", CRM_PALETTE.blueLight], ["Pending", CRM_PALETTE.amber], ["Resolved", CRM_PALETTE.green]];
     const PR = [["Urgent", CRM_PALETTE.red], ["High", CRM_PALETTE.orange], ["Medium", CRM_PALETTE.yellow], ["Low", CRM_PALETTE.green]];
     set("dashStatusMeters", dashDonut(ST.map(([label, color]) => ({ label, color, count: Number(st[label]) || 0 })), "TICKETS", { kind: "tk-status", page: DASH_PAGES.tickets }));
     set("dashPriorityMeters", dashDonut(PR.map(([label, color]) => ({ label, color, count: Number(pr[label]) || 0 })), "TICKETS", { kind: "tk-priority", page: DASH_PAGES.tickets }));
@@ -1055,15 +1101,18 @@ function crmUpdateStageFilter(typeValue) {
 //   inquiry_ref, new_staff_id, new_staff_name, previous_staff, reason, reason_note.
 //   On success the card shows the new staff and "crm:reassign-inquiry" is fired.
 // Delete: turned off on purpose. Inquiries are never deleted from this page (canDelete = false below).
-const CRM_INQUIRY_STATUSES = ["In Progress", "Confirmed", "Declined", "Cancelled"];
+const CRM_INQUIRY_STATUSES = ["In Progress", "Confirmed", "Cancelled"];
 
 // Inquiry stage name shown everywhere: the API may still send "Completed", which this page calls "Confirmed".
 function crmInquiryStageName(stage) {
-  return /^completed$/i.test(String(stage || "").trim()) ? "Confirmed" : stage;
+  const value = String(stage || "").trim();
+  if (/^completed$/i.test(value)) return "Confirmed";
+  if (/^declined$/i.test(value)) return "Cancelled"; // legacy terminal inquiry status
+  return stage;
 }
 
 // Stage filter on the Sales Staff Inquiries page (same stages as the manager / admin filter above).
-const CRM_SALES_FILTER_STAGES = ["In Progress", "Confirmed", "Declined", "Cancelled"];
+const CRM_SALES_FILTER_STAGES = ["In Progress", "Confirmed", "Cancelled"];
 
 function crmInquiryPick(record, keys) {
   for (const key of keys) {
@@ -1239,7 +1288,7 @@ function crmTimeLabel(arrangement) {
 }
 
 // Inquiry order: 0 Unassigned (event within 7 days first, then oldest submitted)
-//   -> 1 Active (unread first, then nearest event) -> 2 Confirmed -> 3 Declined (bottom, newest first)
+//   -> 1 Active (unread first, then nearest event) -> 2 Confirmed -> 3 Cancelled (bottom, newest first)
 function crmInquirySort(list) {
   const iso = (d) => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
   const now = new Date(); now.setHours(0, 0, 0, 0);
@@ -1252,7 +1301,7 @@ function crmInquirySort(list) {
     const staff = String(r.assigned_staff || "").trim();
     const date = String(r.event_date || "").slice(0, 10);
     let tier = 1;
-    if (/declin|cancel/.test(stage)) tier = 3;       // checked first, so an unassigned Declined one goes to the bottom
+    if (/declin|cancel/.test(stage)) tier = 3;       // checked first, so an unassigned cancelled one goes to the bottom
     else if (!staff) tier = 0;
     else if (stage === "confirmed") tier = 2;
     return { r, tier, date, created: String(r.created_at || ""), unread: Number(r.unread_count) || 0,
@@ -1273,12 +1322,18 @@ function crmInquiryFields(record) {
   const hasPax = crmArrangementHasPax(crmInquiryPick(record, ["arrangement", "service_type", "service"]));
   const guestsNum = hasPax ? guestsRaw.replace(/\s*(pax|guests?)$/i, "") : "";
   const arrangement = crmInquiryPick(record, ["arrangement", "service_type", "service"]);
+  const pickup = /pick-?up/i.test(arrangement);
+  const delivery = /deliver/i.test(arrangement);
+  const dateLabel = pickup ? "Pickup Date" : delivery ? "Delivery Date" : "Event Date";
+  const inquiryTitle = pickup ? "Pickup Inquiry" : delivery ? "Delivery Inquiry" : (crmInquiryPick(record, ["event_name", "event_title", "inquiry_event_name", "title"]) || "Catering Inquiry");
   return {
     id: crmInquiryPick(record, ["lead_id", "inquiry_id", "id"]),
     customer: crmInquiryPick(record, ["customer_name", "customer", "client_name"]) || "Customer",
     ref: crmInquiryPick(record, ["inquiry_ref", "inquiry_code", "reference", "inquiry_id", "id"]),
-    title: crmInquiryPick(record, ["event_title", "event_name", "inquiry_event_name", "title"]) || "—",
+    title: inquiryTitle,
     arrangement: crmArrangementLabel(arrangement) || "—",
+    dateLabel,
+    detailsHeading: pickup || delivery ? "Order Information" : "Event Information",
     locationLabel: /pick-?up/i.test(arrangement) ? "Pickup Location" : (/deliver/i.test(arrangement) ? "Delivery Address" : "Event Venue / Address"),
     address: crmFormatReadOnlyAddress(record, arrangement),
     stage: crmInquiryPick(record, ["workflow_label"]) || crmInquiryStageName(crmInquiryPick(record, ["stage", "status", "inquiry_status"]) || "Submitted"),
@@ -1300,7 +1355,7 @@ function crmInquiryCardHTML(record, canDelete, index, canReassign) {
   const guests = f.guestsNum ? f.guestsNum + " PAX" : "—";
   const initials =
     f.customer.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join("") || "?";
-  // Same rule as the Sales Staff cards: a Confirmed / Declined / Cancelled inquiry shows its general status.
+  // Same rule as the Sales Staff cards: a Confirmed / Cancelled inquiry shows its general status.
   const badgeStage = /^(confirmed|declined|cancelled)$/i.test(f.generalStatus) ? f.generalStatus : f.stage;
   const stageClass = CRM_STAGE_CLASS[badgeStage.toLowerCase()] || "stage-new";
   const refAttr = crmEscape(f.ref);
@@ -1321,10 +1376,10 @@ function crmInquiryCardHTML(record, canDelete, index, canReassign) {
       '<div class="av-title-row"><h4 class="av-title">' + crmEscape(f.title) + "</h4>" +
         '<time class="av-time">' + crmEscape(crmInquiryDate(crmInquiryPick(record, ["submitted_at", "created_at"]))) + "</time></div>" +
       '<div class="av-facts">' +
-        '<div><span class="stat-label">Event Date</span><span class="av-fact">' + crmEscape(f.eventDate) + "</span></div>" +
+        '<div><span class="stat-label">' + crmEscape(f.dateLabel) + '</span><span class="av-fact">' + crmEscape(f.eventDate) + "</span></div>" +
         (f.eventTime ? '<div><span class="stat-label">' + crmEscape(f.timeLabel) + '</span><span class="av-fact">' + crmEscape(f.eventTime) + "</span></div>" : "") +
         (f.hasPax ? '<div><span class="stat-label">Guests (PAX)</span><span class="av-fact is-green">' + crmEscape(guests) + "</span></div>" : "") +
-        '<div><span class="stat-label">Catering Arrangement</span><span class="av-fact">' + crmEscape(f.arrangement) + "</span></div>" +
+        '<div><span class="stat-label">Service Arrangement</span><span class="av-fact">' + crmEscape(f.arrangement) + "</span></div>" +
         '<div><span class="stat-label">' + crmEscape(f.locationLabel) + '</span><span class="av-fact" title="' + crmEscape(inqLocation) + '">' + crmEscape(inqLocation) + "</span></div>" +
         '<div><span class="stat-label">Assigned Staff</span><span class="av-fact">' + crmEscape(f.staff) + "</span></div>" +
       "</div>" +
@@ -1352,7 +1407,7 @@ function crmInquiryDetailHTML(record) {
   const staffPhoto = crmInquiryPick(record, ["staff_photo", "assigned_staff_photo"]);
   // Why the inquiry was closed: the customer's decline reason, or the automatic note when it was cancelled for non-payment.
   const closedReason = crmInquiryPick(record, ["decline_reason", "cancel_reason", "cancellation_note", "closed_note"]);
-  const closedTitle = /automatic/i.test(closedReason) ? "Automatic Cancellation Note" : /declin/i.test(String(f.generalStatus || "")) ? "Customer's Decline Reason" : "Cancellation Note";
+  const closedTitle = /automatic/i.test(closedReason) ? "Automatic Cancellation Note" : "Cancellation Note";
   const closedCard = closedReason
     ? '<section class="card iq-detail-card">' + head(closedTitle) + '<div class="iq-notes">' + crmEscape(closedReason) + "</div></section>"
     : "";
@@ -1363,14 +1418,14 @@ function crmInquiryDetailHTML(record) {
       '<span class="stage-pill ' + stageClass + '">' + crmEscape(f.stage) + "</span>" +
     "</div>" +
     '<div class="iq-detail-col">' +
-      '<section class="card iq-detail-card">' + head("Event Specifications") +
+      '<section class="card iq-detail-card">' + head(f.detailsHeading) +
         '<div class="tk-contact-grid">' +
-          field("Event Name", value(f.title)) +
-          field("Requested Event Date", value(f.eventDate)) +
+          (f.hasPax ? field("Event Name", value(f.title)) : "") +
+          field(f.dateLabel, value(f.eventDate)) +
           (f.eventTime ? field("Requested " + f.timeLabel, value(f.eventTime)) : "") +
           field("Date Submitted", value(f.submitted)) +
           (f.hasPax ? field("Expected Guests", '<span class="iq-value is-green">' + dash(guests) + "</span>") : "") +
-          field("Catering Arrangement", value(f.arrangement)) +
+          field("Service Arrangement", value(f.arrangement)) +
           field("Assigned Staff", '<span class="iq-value">' + person(f.staff, staffPhoto, "Unassigned") + "</span>") +
           (assigned !== "—" ? field("Assignment Date", value(assigned)) : "") +
         "</div>" +
@@ -1765,10 +1820,10 @@ function crmAvCardHTML(record, index, mine) {
       '<div class="av-title-row"><h4 class="av-title">' + crmEscape(f.title) + "</h4>" +
         '<time class="av-time">' + crmEscape(mine ? crmInquiryDate(submittedRaw) : crmAvDateTime(submittedRaw)) + "</time></div>" +
       '<div class="av-facts">' +
-        '<div><span class="stat-label">Event Date</span><span class="av-fact">' + crmEscape(f.eventDate) + "</span></div>" +
+        '<div><span class="stat-label">' + crmEscape(f.dateLabel) + '</span><span class="av-fact">' + crmEscape(f.eventDate) + "</span></div>" +
         (f.eventTime ? '<div><span class="stat-label">' + crmEscape(f.timeLabel) + '</span><span class="av-fact">' + crmEscape(f.eventTime) + "</span></div>" : "") +
         (f.hasPax ? '<div><span class="stat-label">Guests (PAX)</span><span class="av-fact is-green">' + crmEscape(guests) + "</span></div>" : "") +
-        '<div><span class="stat-label">Catering Arrangement</span><span class="av-fact">' + crmEscape(f.arrangement) + "</span></div>" +
+        '<div><span class="stat-label">Service Arrangement</span><span class="av-fact">' + crmEscape(f.arrangement) + "</span></div>" +
         '<div><span class="stat-label">' + crmEscape(f.locationLabel) + '</span><span class="av-fact" title="' + crmEscape(location) + '">' + crmEscape(location) + "</span></div>" +
       "</div>" +
       actions +
@@ -1821,12 +1876,12 @@ function crmAvDetailHTML(record, mine) {
       "</div>" +
     "</div>" +
     '<section class="card iq-detail-card av-d-card">' +
-      '<div class="av-d-card-head"><h3 class="iq-section-title">Event Details</h3><span class="av-d-tag">' + (mine ? "Assigned Inquiry Record" : "Available Inquiry Record") + '</span></div>' +
+      '<div class="av-d-card-head"><h3 class="iq-section-title">' + crmEscape(f.detailsHeading) + '</h3><span class="av-d-tag">' + (mine ? "Assigned Inquiry Record" : "Available Inquiry Record") + '</span></div>' +
       '<div class="av-d-grid av-d-even">' +
-        field("Event Name", dash(f.title)) +
-        field("Event Date", dash(f.eventDate)) +
+        (f.hasPax ? field("Event Name", dash(f.title)) : "") +
+        field(f.dateLabel, dash(f.eventDate)) +
         (f.eventTime ? field(f.timeLabel, dash(f.eventTime)) : "") +
-        field("Catering Arrangement", dash(f.arrangement)) +
+        field("Service Arrangement", dash(f.arrangement)) +
         (f.hasPax ? field("Number of Guests (PAX)", dash(f.guestsNum ? f.guestsNum + " Guests" : ""), "is-green") : "") +
       "</div>" +
       '<div class="av-d-addr">' +
@@ -1923,12 +1978,12 @@ function crmAvMineDetailHTML(record) {
   const addressDisplay = /deliver/i.test(f.arrangement)
     ? '<div class="is-wide"><span class="av-d-value">' + dash(f.address.full) + "</span></div>"
     : field(addrLabel, dash(f.address.full));
-  const secC = card("C", "Event Information", "",
+  const secC = card("C", f.detailsHeading, "",
     '<div class="av-d-grid av-d-even">' +
-      field("Event Name", dash(f.title)) +
-      field("Event Date", dash(f.eventDate)) +
+      (f.hasPax ? field("Event Name", dash(f.title)) : "") +
+      field(f.dateLabel, dash(f.eventDate)) +
       (f.eventTime ? field(f.timeLabel, dash(f.eventTime)) : "") +
-      field("Catering Arrangement", dash(f.arrangement)) +
+      field("Service Arrangement", dash(f.arrangement)) +
       (f.hasPax ? field("Number of Guests (PAX)", crmEscape(guests), "is-green") : "") +
     "</div>" +
     '<div class="av-d-addr">' +
@@ -1956,16 +2011,36 @@ function crmAvMineDetailHTML(record) {
       ? '<div class="av-d-table-wrap"><table class="av-d-table"><thead><tr><th>Food Category</th><th>Menu Item / Variety</th><th class="av-d-qty">Quantity / Serving</th><th>Order Details</th></tr></thead><tbody>' + rows + "</tbody></table></div>"
       : '<p class="av-d-menu-empty">No menu items were requested.</p>');
 
+  const revision = record.revision_request && typeof record.revision_request === "object" ? record.revision_request : null;
+  const revisionItems = revision && Array.isArray(revision.items) ? revision.items : [];
+  const revisionFields = revision ? '<div class="av-d-grid av-d-even">' +
+    (crmArrangementHasPax(revision.service_arrangement) ? field("Event Name", dash(revision.event_name)) : "") +
+    field(crmArrangementHasPax(revision.service_arrangement) ? "Event Date" : (/pick/i.test(revision.service_arrangement) ? "Pickup Date" : "Delivery Date"), dash(crmInquiryDate(revision.event_date))) +
+    (revision.event_time ? field(crmTimeLabel(revision.service_arrangement), dash(crmTimeText(revision.event_time))) : "") +
+    field("Service Arrangement", dash(crmArrangementLabel(revision.service_arrangement))) +
+    field(/deliver/i.test(revision.service_arrangement) ? "Delivery Address" : /pick/i.test(revision.service_arrangement) ? "Pickup Location" : "Event Venue / Address", dash(revision.event_location)) +
+    (crmArrangementHasPax(revision.service_arrangement) ? field("Number of Guests (PAX)", dash(revision.expected_guests)) : "") +
+    '</div><div class="av-d-addr"><span class="av-d-label">Additional Information</span><div class="av-d-note">' + dash(revision.notes || "None") + "</div></div>" +
+    '<ul class="av-d-menu">' + (revisionItems.length ? revisionItems.map((item) =>
+      '<li class="av-d-menu-row"><div><strong>' + dash(item.item_name) + "</strong><span>" + dash([item.tier_name, "× " + String(item.quantity || 1), crmAvMoney(item.estimated_unit_price) + " estimated each"].filter(Boolean).join(" · ")) + "</span></div></li>"
+    ).join("") : '<li class="av-d-menu-empty">No revised menu items were saved.</li>') + "</ul>" +
+    '<div class="av-d-addr"><span class="av-d-label">Revised Estimate</span><div class="av-d-note">Subtotal ' + dash(crmAvMoney(revision.estimated_subtotal)) +
+    ' · Service fee ' + dash(crmAvMoney(revision.estimated_service_fee)) + ' · Total ' + dash(crmAvMoney(revision.estimated_total)) + "</div></div>" : "";
+  const secE = revision ? card("E", "Customer Change Request", '<span class="stage-pill stage-proposal av-d-head-pill">Pending review</span>', revisionFields) : "";
+
   // F. Quotation Information
   const q = record.quotation && typeof record.quotation === "object" ? record.quotation : {};
   const qp = (keys, flat) => crmInquiryPick(q, keys) || pick(flat);
   const qRef = qp(["reference", "ref", "quotation_ref"], ["quotation_ref", "quotation_reference"]);
   const qVersion = qp(["version"], ["quotation_version"]);
-  const qStatus = qp(["status"], ["quotation_status"]);
+  const qStatusRaw = qp(["status"], ["quotation_status"]);
+  const isQuoteChangeRequest = !!record.revision_request || /^negotiation$/i.test(f.stage);
+  const qStatus = qStatusRaw === "Declined" ? (isQuoteChangeRequest ? "Changes requested" : "Cancelled") : qStatusRaw;
   const qAmountRaw = qp(["amount", "total"], ["quotation_amount"]);
-  const qHistory = Array.isArray(q.history) ? q.history : Array.isArray(record.quotation_history) ? record.quotation_history : [];
+  const qHistoryRaw = Array.isArray(q.history) ? q.history : Array.isArray(record.quotation_history) ? record.quotation_history : [];
+  const qHistory = qHistoryRaw.map((h) => Object.assign({}, h, { status: h.status === "Declined" ? (isQuoteChangeRequest ? "Changes requested" : "Cancelled") : h.status }));
   const hasQuote = !!(qRef || qVersion || qStatus || qAmountRaw);
-  const qStatusClass = /sent|accepted|approved/i.test(qStatus) ? "stage-won" : /declin|reject|expire/i.test(qStatus) ? "stage-loss" : "stage-proposal";
+  const qStatusClass = /accepted|approved/i.test(qStatus) ? "crm-status-green" : /sent|change|pending/i.test(qStatus) ? "crm-status-amber" : /declin|cancel|reject|expire/i.test(qStatus) ? "crm-status-gray" : "crm-status-blue";
   const history = qHistory.map((h) =>
     '<div class="av-d-version"><div><strong>' + crmEscape(["v" + String(crmInquiryPick(h, ["version"])).replace(/^v/i, ""), crmInquiryPick(h, ["status"]), crmInquiryPick(h, ["recipient", "customer"])].filter((x) => x && x !== "v").join(" · ")) + "</strong>" +
     (crmInquiryPick(h, ["prepared_by"]) ? "<span>Prepared by " + crmEscape(crmInquiryPick(h, ["prepared_by"])) + "</span>" : "") + "</div>" +
@@ -1991,7 +2066,7 @@ function crmAvMineDetailHTML(record) {
   const closedNote = closedReason
     ? '<div class="av-d-addr"><span class="av-d-label">' + (/automatic/i.test(closedReason) ? "Automatic Cancellation Note" : /declin/i.test(String(f.generalStatus || "")) ? "Customer's Decline Reason" : "Cancellation Note") + '</span><div class="av-d-note">' + crmEscape(closedReason) + "</div></div>"
     : "";
-  const secF = card("E", "Quotation Information",
+  const secF = card("F", "Quotation Information",
     (qStatus ? '<span class="stage-pill ' + qStatusClass + ' av-d-head-pill">' + crmEscape(qStatus) + "</span>" : "") +
       (hasQuote ? '<span class="av-d-total">' + crmEscape(crmAvMoney(qAmountRaw)) + "</span>" : ""),
     (hasQuote
@@ -2011,7 +2086,7 @@ function crmAvMineDetailHTML(record) {
   const bRef = crmInquiryPick(b, ["reference", "booking_ref", "ref"]) || pick(["booking_ref", "booking_reference", "linked_booking"]);
   const bStatus = crmInquiryPick(b, ["status", "booking_status"]) || pick(["booking_status"]);
   const secG = bRef
-    ? card("F", "Linked Booking", '<span class="av-d-head-pill-ok stage-pill stage-won">Booking Created</span><span class="av-d-ref">' + crmEscape(bRef) + "</span>",
+    ? card("G", "Linked Booking", '<span class="av-d-head-pill-ok stage-pill stage-won">Booking Created</span><span class="av-d-ref">' + crmEscape(bRef) + "</span>",
         '<div class="av-d-grid">' +
           field("Booking Reference", dash(bRef), "is-green") +
           field("Booking Status", dash(bStatus)) +
@@ -2030,7 +2105,7 @@ function crmAvMineDetailHTML(record) {
       "</div>" +
       '<div class="av-d-claim"><button type="button" class="btn csi-outline-btn av-chat" data-av-action="chat"><i class="bi bi-chat" aria-hidden="true"></i>Open Chat</button></div>' +
     "</div>" +
-    secA + secB + secC + secD + secF + secG
+    secA + secB + secC + secD + secE + secF + secG
   );
 }
 function crmInitSalesAvailable(root) {
@@ -2305,20 +2380,35 @@ function crmBookingNumber(value) {
 
 function crmBookingStatusClass(status) {
   const s = String(status || "").toLowerCase();
-  if (s === "completed") return "stage-won";                                              // green
-  if (s === "confirmed") return "stage-qualified";                                        // blue
-  if (s === "preparing" || s === "in progress" || s === "ongoing") return "stage-proposal"; // yellow
-  if (/^(ready for pickup|out for delivery|on the way|setting up)$/.test(s)) return "stage-negotiation"; // purple: final stretch before Completed
-  if (s === "pending") return "stage-proposal";
-  if (s === "cancelled" || s === "canceled") return "stage-loss";                         // red
-  return "stage-new";
+  if (s === "completed") return "crm-status-green-strong";
+  if (s === "served" || s === "delivered" || s === "picked up") return "crm-status-green-strong";
+  if (s === "confirmed") return "crm-status-green";
+  if (s === "preparing" || s === "in progress" || s === "ongoing") return "crm-status-blue";
+  if (s === "ready for pickup") return "crm-status-amber-strong";
+  if (s === "pending") return "crm-status-amber";
+  if (s === "out for delivery") return "crm-status-blue-light";
+  if (s === "on the way") return "crm-status-blue-deep";
+  if (s === "setting up") return "crm-status-blue-strong";
+  if (s === "cancelled" || s === "canceled") return "crm-status-gray";
+  return "crm-status-gray";
 }
 
 function crmBookingPaymentClass(payment) {
   const p = String(payment || "").toLowerCase();
-  if (p === "paid") return "ticket-resolved";
-  if (p === "partially paid" || p === "partial") return "ticket-pending";
-  return "ticket-high";
+  if (p === "paid") return "crm-status-green";
+  if (p === "partially paid" || p === "partial") return "crm-status-amber";
+  return "crm-status-amber-light";
+}
+
+function crmPaymentRequestStatusClass(status) {
+  const value = String(status || "").toLowerCase();
+  if (/^(paid|complete|completed|verified)$/.test(value)) return "crm-status-green";
+  if (/cancel|expire|closed/.test(value)) return "crm-status-gray";
+  if (/fail|error|reject/.test(value)) return "crm-status-red";
+  if (/overdue|unpaid/.test(value)) return "crm-status-amber-light";
+  if (/partial|deposit/.test(value)) return "crm-status-amber-strong";
+  if (/pending|await|wait/.test(value)) return "crm-status-amber";
+  return "crm-status-gray";
 }
 
 /* Full booking address. The booking list only sends the street in "location"; the rest (barangay, city, province,
@@ -2460,7 +2550,7 @@ function crmBookingPaymentRequestHTML(record, f) {
   const field = (label, value) => '<div class="iq-contact-field"><span class="iq-label is-caps">' + label + "</span>" + value + "</div>";
   if (pr && pr.status === "Pending") {
     return card(
-      field("Status", '<span class="ticket-badge ticket-pending">' + (pr.is_overdue ? "Overdue" : "Awaiting payment") + "</span>") +
+      field("Status", '<span class="ticket-badge crm-status-amber">' + (pr.is_overdue ? "Overdue" : "Awaiting payment") + "</span>") +
       field("Amount Requested", '<span class="iq-value is-green">' + crmEscape(crmBookingMoney(pr.amount)) + "</span>") +
       field("Pay By", '<span class="iq-value">' + (crmEscape(pr.due_label) || "—") + "</span>") +
       (pr.note ? field("Note", '<span class="iq-value">' + crmEscape(pr.note) + "</span>") : "") +
@@ -2470,7 +2560,7 @@ function crmBookingPaymentRequestHTML(record, f) {
   }
   if (!record.can_request_payment) {
     return pr && pr.status === "Paid"
-      ? card(field("Status", '<span class="ticket-badge ticket-resolved">Paid</span>'))
+      ? card(field("Status", '<span class="ticket-badge crm-status-green">Paid</span>'))
       : "";
   }
   const today = new Date();
@@ -3647,7 +3737,7 @@ function crmInitManagerInbox(root) {
     return '<div class="mi-quote">' +
       '<div class="mi-quote-head"><span class="mi-quote-title"><i class="bi bi-file-earmark-text" aria-hidden="true"></i>' +
         crmEscape([q.reference, q.version ? "(" + q.version + ")" : ""].filter(Boolean).join(" ")) + "</span>" +
-        (q.status ? '<span class="mi-quote-status">' + crmEscape(q.status) + "</span>" : "") + "</div>" +
+        (q.status ? '<span class="mi-quote-status ' + (CRM_STAGE_CLASS[String(q.status).toLowerCase()] || "crm-status-blue") + '">' + crmEscape(q.status) + "</span>" : "") + "</div>" +
       '<div class="mi-quote-grid">' +
         '<div><span class="mi-q-label">Quotation Amount</span><span class="mi-q-amount">' + crmEscape(money(q.amount)) + "</span></div>" +
         label("Quotation Date", q.date) + label("Validity Date", q.validity) + "</div>" +
@@ -3657,7 +3747,7 @@ function crmInitManagerInbox(root) {
 
   function paymentRequestCard(p) {
     if (!p || typeof p !== "object") return "";
-    const cls = p.status === "Paid" ? "ticket-resolved" : p.status === "Pending" ? "ticket-pending" : "ticket-high";
+    const cls = crmPaymentRequestStatusClass(p.status);
     const label = (text, value) => '<div><span class="mi-q-label">' + text + '</span><span class="mi-q-value">' + crmEscape(value || "-") + "</span></div>";
     return '<div class="mi-quote">' +
       '<div class="mi-quote-head"><span class="mi-quote-title"><i class="bi bi-cash-coin" aria-hidden="true"></i>Full payment request</span>' +
@@ -5196,11 +5286,11 @@ const CRM_TICKET_PRIORITIES = ["Urgent", "High", "Medium", "Low"];
 
 // Pills reuse the .stage-* colors.
 const CRM_TICKET_STATUS_CLASS = {
-  "open": "stage-won",
-  "in progress": "stage-qualified",
-  "pending": "stage-proposal",
-  "resolved": "stage-won",
-  "closed": "stage-new",
+  "open": "crm-status-blue",
+  "in progress": "crm-status-blue-light",
+  "pending": "crm-status-amber",
+  "resolved": "crm-status-green",
+  "closed": "crm-status-gray",
 };
 const CRM_TICKET_PRIORITY_CLASS = {
   "urgent": "stage-loss",
@@ -5264,11 +5354,11 @@ function crmTicketInitials(name) {
 // "Action Needed" pill colour, chosen from the wording the backend sends.
 function crmTicketActionClass(text) {
   const a = String(text || "").toLowerCase();
-  if (a.includes("no action")) return "stage-won";
-  if (a.includes("waiting")) return "stage-negotiation";
-  if (a.includes("respond")) return "stage-qualified";
-  if (a.includes("review")) return "stage-proposal";
-  return "stage-new";
+  if (a.includes("no action")) return "crm-status-green";
+  if (a.includes("waiting")) return "crm-status-amber";
+  if (a.includes("respond")) return "crm-status-blue";
+  if (a.includes("review")) return "crm-status-amber-strong";
+  return "crm-status-gray";
 }
 
 // last activity: the backend text, else the newest entry of the activity history
@@ -5800,6 +5890,7 @@ window.initTableSearchAndFilters = function () {
       const stageText = row.cells[3]
         ? row.cells[3].textContent.trim().toLowerCase()
         : "";
+      const normalizedStageText = stageText === "declined" ? "cancelled" : stageText;
       const staffText = row.cells[staffCol]
         ? row.cells[staffCol].textContent.trim().toLowerCase()
         : "";
@@ -5817,7 +5908,7 @@ window.initTableSearchAndFilters = function () {
         isContactsPage ||
         isActivitiesPage ||
         filters.stage === "all" ||
-        stageText === filters.stage;
+        normalizedStageText === filters.stage;
       let matchesStaff = filters.staff === "all" || staffText === filters.staff;
       if (isContactsPage && filters.staff !== "all") {
         const assignedNames = JSON.parse(row.dataset.staffNames || "[]");
@@ -6251,9 +6342,50 @@ document.addEventListener("DOMContentLoaded", () => {
 function crmInitMenuManagement(page) {
   const $ = (id) => page.querySelector('#' + id);
   const api = page.dataset.api || 'menu-management.php';
-  const state = { items: [], archived: [], view: 'active', cat: 'all', q: '', sort: 'default', csrf: '', editId: null, deleteId: null, restoreId: null, busy: false };
+  const state = { items: [], archived: [], categories: [], view: 'active', cat: 'all', q: '', sort: 'default', csrf: '', editId: null, deleteId: null, restoreId: null, permanentDeleteId: null, busy: false };
   // the list on screen: the active menu, or the archive while "View Archive" is open
   const current = () => (state.view === 'archive' ? state.archived : state.items);
+
+  function renderCategoryTabs() {
+    const categories = state.categories.length
+      ? state.categories
+      : Array.from(new Set(current().map((item) => item.category).filter(Boolean)));
+    if (state.cat !== 'all' && !categories.includes(state.cat)) state.cat = 'all';
+
+    const tabs = $('mmTabs');
+    const keys = ['all'].concat(categories);
+    const existing = Array.from(tabs.querySelectorAll('.mm-tab')).map((tab) => tab.dataset.cat);
+    if (JSON.stringify(existing) !== JSON.stringify(keys)) {
+      tabs.textContent = '';
+      keys.forEach((category) => {
+        const label = category === 'all' ? 'All' : category;
+        const tab = el('button', 'mm-tab');
+        tab.type = 'button';
+        tab.setAttribute('role', 'tab');
+        tab.dataset.cat = category;
+        const text = el('span', '', label);
+        const count = el('span', 'mm-count', '0');
+        count.dataset.count = category;
+        tab.append(text, count);
+        tabs.appendChild(tab);
+      });
+    }
+
+    categories.forEach((category) => {
+      const count = current().filter((item) => item.category === category).length;
+      const badge = Array.from(tabs.querySelectorAll('.mm-count')).find((item) => item.dataset.count === category);
+      if (badge) badge.textContent = count;
+    });
+    const allCount = tabs.querySelector('[data-count="all"]');
+    if (allCount) allCount.textContent = current().length;
+    tabs.querySelectorAll('.mm-tab').forEach((tab) => {
+      const active = tab.dataset.cat === state.cat;
+      tab.classList.toggle('active', active);
+      tab.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+
+    return categories;
+  }
 
   // The "Back to Menu" link and the archive subtitle normally come from manager-admin-menu-management.html.
   // If that file was not updated, create them here so the page still works (no "Cannot set properties of null").
@@ -6361,12 +6493,7 @@ function crmInitMenuManagement(page) {
 
   function render() {
     syncChrome();
-    ['all', 'Lechon', 'Bilao', 'Viands'].forEach((c) => {
-      const n = c === 'all' ? current().length : current().filter((i) => i.category === c).length;
-      const badge = page.querySelector('[data-count="' + c + '"]');
-      if (badge) badge.textContent = n;
-    });
-    page.querySelectorAll('.mm-tab').forEach((t) => t.classList.toggle('active', t.dataset.cat === state.cat));
+    renderCategoryTabs();
 
     const grid = $('mmGrid');
     const list = visibleItems();
@@ -6378,7 +6505,7 @@ function crmInitMenuManagement(page) {
       const box = el('div', 'crm-no-results-state');
       box.append(
         icon(searching ? 'bi-search' : (archive ? 'bi-archive' : 'bi-journal-plus')),
-        el('p', 'crm-no-results-title', searching ? 'No results found' : (archive ? 'No archived items' : 'No menu items yet')),
+        el('p', 'crm-no-results-title', searching ? 'No results found' : (archive ? 'No Archived Menu Items' : 'No menu items yet')),
         el('p', 'crm-no-results-description', searching ? 'Try changing your search or category.' : (archive ? 'Menu items you archive will appear here.' : 'Click "Add Menu Item" to create the first one.'))
       );
       $('mmState').textContent = '';
@@ -6401,12 +6528,16 @@ function crmInitMenuManagement(page) {
       view.type = 'button'; view.dataset.mmView = item.id;
       view.append(icon('bi-arrow-right'), document.createTextNode('View Details'));
       if (archive) {
-        // archived items: View Details + Restore (no Edit / Archive)
+        // Archived items can be restored or permanently deleted when unreferenced.
         const restore = el('button', 'mm-icon-btn');
         restore.type = 'button'; restore.dataset.mmRestore = item.id;
         restore.setAttribute('aria-label', 'Restore ' + item.name); restore.title = 'Restore';
         restore.appendChild(icon('bi-arrow-counterclockwise'));
-        actions.append(view, restore);
+        const permanentDelete = el('button', 'mm-icon-btn mm-icon-danger mm-permanent-delete');
+        permanentDelete.type = 'button'; permanentDelete.dataset.mmPermanentDelete = item.id;
+        permanentDelete.setAttribute('aria-label', 'Delete permanently ' + item.name); permanentDelete.title = 'Delete Permanently';
+        permanentDelete.appendChild(icon('bi-trash3'));
+        actions.append(view, restore, permanentDelete);
       } else {
         const edit = el('button', 'mm-icon-btn');
         edit.type = 'button'; edit.dataset.mmEdit = item.id;
@@ -6429,6 +6560,7 @@ function crmInitMenuManagement(page) {
     try {
       const data = await call('list');
       state.items = Array.isArray(data.items) ? data.items : [];
+      state.categories = Array.isArray(data.categories) ? data.categories : [];
       state.csrf = data.csrf_token || '';
       if (state.view !== 'active') return;   // the person already switched to the archive: do not paint the menu over it
       render();
@@ -6448,6 +6580,7 @@ function crmInitMenuManagement(page) {
     try {
       const data = await call('archived');
       state.archived = Array.isArray(data.items) ? data.items : [];
+      state.categories = Array.isArray(data.categories) ? data.categories : [];
       if (data.csrf_token) state.csrf = data.csrf_token;
       if (state.view !== 'archive') return;   // the person already went back to the menu
       render();
@@ -6467,7 +6600,7 @@ function crmInitMenuManagement(page) {
     set('mmTitle', (n) => { n.textContent = archive ? 'Archived Menu' : 'Menu'; });
     set('mmBackBtn', (n) => { n.hidden = !archive; });
     set('mmSubtitle', (n) => { n.hidden = !archive; });
-    set('mmSearch', (n) => { n.placeholder = archive ? 'Search archived items...' : 'Search Lechon, Bilao, or Viands...'; });
+    set('mmSearch', (n) => { n.placeholder = archive ? 'Search archived items...' : 'Search menu items...'; });
   }
 
   function setView(view) {
@@ -6681,11 +6814,10 @@ function crmInitMenuManagement(page) {
     modal('mmDiscardModal').hide();
   });
 
-  // Portion tiers are available for every category (Bilao may still use a single price instead).
-  function syncTierPanel(category) {
-    const cat = category || form.elements.category.value;
+  // Portion tiers are optional when a menu item has one fixed price.
+  function syncTierPanel() {
     $('mmTiers').hidden = false;
-    $('mmPrice').placeholder = cat === 'Bilao' ? 'e.g. 1,150 (or add portion tiers below)' : 'Tier prices are entered below';
+    $('mmPrice').placeholder = 'e.g. ₱165 (or add portion tiers below)';
   }
   function resetForm(item) {
     form.reset();
@@ -6707,7 +6839,6 @@ function crmInitMenuManagement(page) {
   }
   function validate() {
     let ok = true;
-    const category = form.elements.category.value;
     const need = { item_name: 'Enter the item name.' };
     Object.keys(need).forEach((n) => {
       const empty = !form.elements[n].value.trim();
@@ -6716,9 +6847,7 @@ function crmInitMenuManagement(page) {
     const tierCheck = readTiers();
     fieldError('tiers', tierCheck.error);
     if (tierCheck.error) ok = false;
-    if (category !== 'Bilao' && !tierCheck.tiers.length) { fieldError('tiers', 'Add at least one price tier.'); ok = false; }
-    // Bilao: either portion tiers or one item price
-    if (category === 'Bilao' && !tierCheck.tiers.length && !form.elements.display_price.value.trim()) {
+    if (!tierCheck.tiers.length && !form.elements.display_price.value.trim()) {
       fieldError('display_price', 'Add a portion tier below or enter the item price.'); ok = false;
     }
     const file = form.elements.photo.files[0];
@@ -6824,6 +6953,25 @@ function crmInitMenuManagement(page) {
     }
   });
 
+  $('mmPermanentDeleteConfirm').addEventListener('click', async () => {
+    if (state.busy || state.permanentDeleteId === null) return;
+    state.busy = true; $('mmPermanentDeleteConfirm').disabled = true; $('mmPermanentDeleteError').hidden = true;
+    try {
+      const body = new FormData();
+      body.set('menu_item_id', state.permanentDeleteId); body.set('csrf_token', state.csrf);
+      const data = await call('permanent-delete', body);
+      state.archived = state.archived.filter((i) => i.id !== state.permanentDeleteId);
+      state.categories = Array.from(new Set(state.archived.map((item) => item.category).filter(Boolean)));
+      render();
+      modal('mmPermanentDeleteModal').hide();
+      toast(data.message || 'Archived menu item permanently deleted.');
+    } catch (error) {
+      $('mmPermanentDeleteError').textContent = error.message; $('mmPermanentDeleteError').hidden = false;
+    } finally {
+      state.busy = false; $('mmPermanentDeleteConfirm').disabled = false;
+    }
+  });
+
   // ---------- page events ----------
   $('mmAddBtn').addEventListener('click', () => { resetForm(null); modal('mmFormModal').show(); });
   $('mmArchiveBtn').addEventListener('click', () => setView(state.view === 'archive' ? 'active' : 'archive'));
@@ -6873,7 +7021,7 @@ function crmInitMenuManagement(page) {
   tierBox().addEventListener('input', (e) => { e.target.classList.remove('is-invalid'); fieldError('tiers', ''); });
   $('mmGrid').addEventListener('click', (e) => {
     const find = (attr) => { const b = e.target.closest('[' + attr + ']'); return b ? current().find((i) => i.id === Number(b.getAttribute(attr))) : null; };
-    const view = find('data-mm-view'), edit = find('data-mm-edit'), del = find('data-mm-delete'), restore = find('data-mm-restore');
+    const view = find('data-mm-view'), edit = find('data-mm-edit'), del = find('data-mm-delete'), restore = find('data-mm-restore'), permanentDelete = find('data-mm-permanent-delete');
     if (view) openView(view);
     if (edit) { resetForm(edit); modal('mmFormModal').show(); }
     if (del) {
@@ -6884,6 +7032,12 @@ function crmInitMenuManagement(page) {
       state.restoreId = restore.id; $('mmRestoreName').textContent = restore.name; $('mmRestoreError').hidden = true;
       modal('mmRestoreModal').show();
     }
+    if (permanentDelete) {
+      state.permanentDeleteId = permanentDelete.id;
+      $('mmPermanentDeleteName').textContent = permanentDelete.name;
+      $('mmPermanentDeleteError').hidden = true;
+      modal('mmPermanentDeleteModal').show();
+    }
   });
 
   load();
@@ -6892,19 +7046,33 @@ window.crmInitMenuManagement = crmInitMenuManagement;
 
 const CRM_REPORT_COLORS = {
   // sales
-  'new inquiry': '#6B7280',
+  'new inquiry': CRM_PALETTE.amberLight,
   'in progress': CRM_PALETTE.blue,
-  'in discussion': '#F97316',
-  'quotation preparation': '#1E40AF',
-  'quotation sent': '#FEF08A',
-  'negotiation': '#7C3AED',
+  'in discussion': CRM_PALETTE.blueLight,
+  'quotation preparation': CRM_PALETTE.amberStrong,
+  'quotation sent': CRM_PALETTE.amber,
+  'sent': CRM_PALETTE.amber,
+  'draft': CRM_PALETTE.blue,
+  'accepted': CRM_PALETTE.green,
+  'approved': CRM_PALETTE.green,
+  'negotiation': CRM_PALETTE.blueStrong,
   'confirmed': CRM_PALETTE.green,
+  'completed': CRM_PALETTE.greenStrong,
+  'served': CRM_PALETTE.greenStrong,
   'declined': CRM_PALETTE.red,
-  'cancelled': CRM_PALETTE.red,
+  'cancelled': CRM_PALETTE.grey,
+  'withdrawn': CRM_PALETTE.grey,
   // customer service: status
-  'open': CRM_PALETTE.red,
+  'open': CRM_PALETTE.blue,
   'pending': CRM_PALETTE.amber,
   'resolved': CRM_PALETTE.green,
+  'closed': CRM_PALETTE.grey,
+  'paid': CRM_PALETTE.green,
+  'partially paid': CRM_PALETTE.amber,
+  'unpaid': CRM_PALETTE.amberLight,
+  'failed': CRM_PALETTE.red,
+  'expired': CRM_PALETTE.grey,
+  'changes requested': CRM_PALETTE.amber,
   // customer service: priority
   'high': CRM_PALETTE.orange,
   'medium': CRM_PALETTE.yellow,
@@ -6954,7 +7122,7 @@ function crmHChartHTML(items) {
   '<div class="rp-haxis">' + ticks.map(t => '<span>' + t + '</span>').join('') + '</div>';
 }
 
-const CRM_ACTIVITY_COLORS = { 'upcoming': CRM_PALETTE.purple, 'in progress': CRM_PALETTE.blue, 'completed': CRM_PALETTE.green, 'cancelled': CRM_PALETTE.red };
+const CRM_ACTIVITY_COLORS = { 'upcoming': CRM_PALETTE.blue, 'in progress': CRM_PALETTE.blueStrong, 'completed': CRM_PALETTE.green, 'cancelled': CRM_PALETTE.grey };
 
 function crmDrawChart(boxIdOrElement, items) {
   const box = typeof boxIdOrElement === 'string' ? document.getElementById(boxIdOrElement) : boxIdOrElement;
@@ -6977,7 +7145,7 @@ function crmDrawChart(boxIdOrElement, items) {
     const key = String(i.label).toLowerCase();
     let c = i.color;
     if (!c && box.id === 'activitiesByStatusChart') c = CRM_ACTIVITY_COLORS[key];
-    if (!c && !CRM_REPORT_COLORS[key]) c = CRM_PALETTE.green;
+    if (!c && !CRM_REPORT_COLORS[key]) c = /status|stage/i.test(box.id) ? CRM_PALETTE.grey : CRM_PALETTE.green;
     return c ? Object.assign({}, i, { color: c }) : i;
   });
   box.innerHTML = box.classList.contains('rp-hchart') ? crmHChartHTML(box._items) : crmChartHTML(box._items, { fit: !!box.closest('.sd-dashboard') });
@@ -6993,8 +7161,8 @@ const CRM_RP_COLORS = {
   customerMix: { 'new customers': CRM_PALETTE.green, 'returning customers': CRM_PALETTE.blue },
   arrangement: { 'customer pickup': CRM_PALETTE.amber, 'food delivery': CRM_PALETTE.green, 'on-site catering': CRM_PALETTE.blue, 'buffet with setup': CRM_PALETTE.blue },
   priority: { low: CRM_PALETTE.green, medium: CRM_PALETTE.yellow, high: CRM_PALETTE.orange, urgent: CRM_PALETTE.red },
-  ticketStatus: { 'open': CRM_PALETTE.red, 'in progress': CRM_PALETTE.blue, 'waiting for customer': CRM_PALETTE.amber, 'resolved': CRM_PALETTE.green, 'closed': CRM_PALETTE.slate },
-  stage: { 'new inquiry': CRM_PALETTE.slate, 'in progress': CRM_PALETTE.blue, 'confirmed': CRM_PALETTE.green, 'declined': CRM_PALETTE.red, 'cancelled': CRM_PALETTE.red }
+  ticketStatus: { 'open': CRM_PALETTE.blue, 'in progress': CRM_PALETTE.blueLight, 'waiting for customer': CRM_PALETTE.amber, 'pending': CRM_PALETTE.amber, 'resolved': CRM_PALETTE.green, 'closed': CRM_PALETTE.grey },
+  stage: { 'new inquiry': CRM_PALETTE.amberLight, 'in progress': CRM_PALETTE.blue, 'in discussion': CRM_PALETTE.blueLight, 'quotation preparation': CRM_PALETTE.amberStrong, 'quotation sent': CRM_PALETTE.amber, 'negotiation': CRM_PALETTE.blueStrong, 'confirmed': CRM_PALETTE.green, 'completed': CRM_PALETTE.greenStrong, 'served': CRM_PALETTE.greenStrong, 'declined': CRM_PALETTE.red, 'cancelled': CRM_PALETTE.grey, 'withdrawn': CRM_PALETTE.grey }
 };
 
 function crmRpFmt(v) { return Number.isInteger(v) ? String(v) : String(Math.round(v * 10) / 10); }
@@ -7151,7 +7319,7 @@ function crmFillReports(data) {
     statusCounts[k] = (statusCounts[k] || 0) + num(i.count);
   });
   const statusRows = statusNames.map(label => ({ label, count: statusCounts[label.toLowerCase()] || 0 }));
-  draw('inquiryStageChart', statusRows.map(paint({ 'in progress': CRM_PALETTE.blue, 'confirmed': CRM_PALETTE.green, 'declined': CRM_PALETTE.red, 'cancelled': CRM_PALETTE.red }, CRM_PALETTE.grey)));
+  draw('inquiryStageChart', statusRows.map(paint({ 'in progress': CRM_PALETTE.blue, 'confirmed': CRM_PALETTE.green, 'declined': CRM_PALETTE.red, 'cancelled': CRM_PALETTE.grey }, CRM_PALETTE.grey)));
   draw('bookingArrangementChart', list(s.arrangement).map(paint({ 'on-site catering': CRM_PALETTE.blue, 'buffet with setup': CRM_PALETTE.blue, 'food delivery': CRM_PALETTE.green, 'customer pickup': CRM_PALETTE.amber }, CRM_PALETTE.grey)));
   const f = s.finance || {};
   const finRows = [['Quotation Value Sent', f.quotation_value, ''], ['Confirmed Booking Value', f.booking_value, ''],
@@ -7164,7 +7332,7 @@ function crmFillReports(data) {
   const t = data.ticket || {};
   setText('totalTickets', num(t.total)); setText('openTicketsCount', num(t.open));
   setText('inProgressTickets', num(t.in_progress)); setText('pendingTickets', num(t.pending)); setText('resolvedTickets', num(t.resolved));
-  draw('ticketsByStatusChart', list(t.statuses).map(paint({ open: CRM_PALETTE.red, 'in progress': CRM_PALETTE.blue, pending: CRM_PALETTE.amber, resolved: CRM_PALETTE.green, waiting: CRM_PALETTE.amber, closed: CRM_PALETTE.green }, CRM_PALETTE.grey)));
+  draw('ticketsByStatusChart', list(t.statuses).map(paint({ open: CRM_PALETTE.blue, 'in progress': CRM_PALETTE.blueLight, pending: CRM_PALETTE.amber, resolved: CRM_PALETTE.green, waiting: CRM_PALETTE.amber, closed: CRM_PALETTE.grey }, CRM_PALETTE.grey)));
   draw('ticketsByPriorityChart', list(t.priority).map(paint({ urgent: CRM_PALETTE.red, high: CRM_PALETTE.orange, medium: CRM_PALETTE.yellow, low: CRM_PALETTE.green }, CRM_PALETTE.grey)));
 
   // ---------- Feedback Report ----------
@@ -8669,6 +8837,7 @@ if (!window.__crmDropdownAutoScrollBound) {
   // keep the in-memory record in step with the server, then redraw the open details screen
   function applyResult(ctx, data) {
     const rec = ctx.record;
+    if (data.inquiry_update && typeof data.inquiry_update === "object") Object.assign(rec, data.inquiry_update);
     if (data.quotation) {
       rec.quotation = data.quotation;
       rec.quotation_ref = data.quotation.reference;
@@ -8690,7 +8859,15 @@ if (!window.__crmDropdownAutoScrollBound) {
     }).catch((error) => toast(error.message || "Unable to load quotation settings.", "error"));
   }
 
-  function startingRows(record, base) {
+  function startingRows(record, base, revise) {
+    const revision = record && record.revision_request;
+    if (revise && revision && Array.isArray(revision.items) && revision.items.length) {
+      return revision.items.map((item) => ({
+        description: [item.item_name, item.tier_name].filter(Boolean).join(" - "),
+        quantity: Number(item.quantity) || 1,
+        unit_price: Number(item.estimated_unit_price) || 0,
+      }));
+    }
     if (base && Array.isArray(base.items) && base.items.length) return base.items.map((i) => ({ description: i.description, quantity: i.quantity, unit_price: i.unit_price }));
     const menu = Array.isArray(record.menu_items) ? record.menu_items : [];
     const rows = menu.map((m) => ({
@@ -8709,7 +8886,7 @@ if (!window.__crmDropdownAutoScrollBound) {
     const revise = ctx.mode === "revise";
     const nextVersion = base ? (base.status === "Draft" ? base.version : base.version + 1) : 1;
     const f = crmInquiryFields(ctx.record);
-    let rows = startingRows(ctx.record, base);
+    let rows = startingRows(ctx.record, base, revise);
     const validDefault = base && base.valid_until && base.valid_until >= ymd(new Date()) ? base.valid_until : inDays(14);
     const title = (revise ? "Prepare Revised Version" : base && base.status === "Draft" ? "Edit Quotation Draft" : "Prepare Quotation") + " (v" + nextVersion + ")";
 
@@ -8804,7 +8981,7 @@ if (!window.__crmDropdownAutoScrollBound) {
   /* ---------- Preview (read-only) ---------- */
   function openPreview(q, record) {
     const f = crmInquiryFields(record);
-    const pill = /sent|accepted/i.test(q.status) ? "stage-won" : /declin|expire/i.test(q.status) ? "stage-loss" : "stage-proposal";
+    const pill = /accepted/i.test(q.status) ? "crm-status-green" : /sent|change|pending/i.test(q.status) ? "crm-status-amber" : /declin|cancel|expire/i.test(q.status) ? "crm-status-gray" : "crm-status-blue";
     const lines = (q.items || []).map((i) =>
       "<tr><td>" + esc(i.description) + "</td><td>" + esc(qty(i.quantity)) + "</td><td>" + esc(peso(i.unit_price)) + "</td><td>" + esc(peso(i.amount)) + "</td></tr>").join("");
     openModal(
@@ -9014,7 +9191,22 @@ if (!window.__crmDropdownAutoScrollBound) {
   };
 
   function start(ctx, host, tpl, detail) {
-    var rec = ctx.record;
+    var sourceRecord = ctx.record;
+    var pendingRevision = sourceRecord && sourceRecord.revision_request;
+    var rec = pendingRevision ? Object.assign({}, sourceRecord, {
+      arrangement: pendingRevision.service_arrangement || sourceRecord.arrangement,
+      event_name: pendingRevision.event_name || "",
+      event_date: pendingRevision.event_date || sourceRecord.event_date,
+      event_time: pendingRevision.event_time || "",
+      event_time_display: crmTimeText(pendingRevision.event_time || ""),
+      event_location: pendingRevision.event_location || "",
+      venue: pendingRevision.event_location || "",
+      arrangement_details: pendingRevision.arrangement_details || null,
+      delivery_details: /deliver/i.test(String(pendingRevision.service_arrangement || "")) ? pendingRevision.arrangement_details || null : null,
+      expected_guests: pendingRevision.expected_guests || "",
+      notes: pendingRevision.notes || "",
+      customer_notes: pendingRevision.notes || "",
+    }) : sourceRecord;
     var base = ctx.base || null;
     var revise = ctx.mode === "revise";
     var version = base ? (base.status === "Draft" ? base.version : base.version + 1) : 1;
@@ -9180,7 +9372,7 @@ if (!window.__crmDropdownAutoScrollBound) {
     syncValidTime();
     rateEl.value = base && base.deposit_rate ? base.deposit_rate : ctx.depositRatePercent;
     discEl.value = base && base.discount ? base.discount : 0;
-    extraEl.value = base ? (base.extra_charge || 0) : feeDefault;
+    extraEl.value = revise && base && base.status !== "Draft" ? feeDefault : base ? (base.extra_charge || 0) : feeDefault;
     /* editable unless Customer Pickup: clear any readonly / disabled left on the field by the page template */
     extraEl.disabled = !feeEditable;
     extraEl.readOnly = !feeEditable;
@@ -9881,6 +10073,19 @@ if (!window.__crmDropdownAutoScrollBound) {
 
     /* Start from the saved draft / last version, otherwise from the dishes the customer picked on the inquiry. */
     function seedRows() {
+      if (revise && pendingRevision && Array.isArray(pendingRevision.items) && pendingRevision.items.length) {
+        pendingRevision.items.forEach(function (requested) {
+          var item = state.byId[Number(requested.menu_item_id)] || null;
+          if (!item) { state.skipped.push(requested.item_name || "Saved menu item"); return; }
+          var tier = tierOf(item, requested.tier_name);
+          if (!tier && requested.tier_id) tier = item.tiers.filter(function (candidate) { return Number(candidate.id || candidate.tier_id) === Number(requested.tier_id); })[0] || null;
+          var price = priceFor(item, tier);
+          if (price === null) { state.skipped.push(item.name); return; }
+          state.rows.push({ menu_item_id: item.id, name: item.name, category: item.category, tier: tier ? tier.name : "", pax: tier ? tier.pax : item.specs,
+            quantity: Math.max(1, parseInt(requested.quantity, 10) || 1), unit_price: price, range: isRangePrice(item, tier) });
+        });
+        return;
+      }
       var saved = Array.isArray(base && base.items) && base.items.length ? base.items : null;
       if (saved) {
         saved.forEach(function (i) {
@@ -9941,18 +10146,18 @@ function crmCustDate(value) {
 
 // Pill colours reuse the shared .stage-pill classes and the maps already defined above in pages.js.
 const CRM_CUST_STATUS_CLASS = Object.assign({}, CRM_OPS_STATUS_CLASS, {
-  pending: "stage-proposal",
-  "in discussion": "stage-qualified",
-  "quotation preparation": "stage-qualified",
-  "quotation sent": "stage-proposal",
-  negotiation: "stage-proposal",
+  pending: "crm-status-amber",
+  "in discussion": "crm-status-blue-light",
+  "quotation preparation": "crm-status-amber-strong",
+  "quotation sent": "crm-status-amber",
+  negotiation: "crm-status-blue-strong",
 });
 const CRM_CUST_PAYMENT_CLASS = {
-  paid: "stage-won",
-  "partially paid": "stage-proposal",
-  partial: "stage-proposal",
-  "deposit paid": "stage-proposal",
-  unpaid: "stage-new",
+  paid: "crm-status-green",
+  "partially paid": "crm-status-amber",
+  partial: "crm-status-amber",
+  "deposit paid": "crm-status-amber-strong",
+  unpaid: "crm-status-amber-light",
 };
 
 // Same card as the Inquiries page: .iq-card > .iq-card-head (avatar + name + ref) > .iq-lines > .iq-actions
@@ -9995,7 +10200,7 @@ function crmCustDetailHTML(d) {
       : '<p class="iq-state m-0">' + empty + "</p>";
 
   const inquiryRows = (d.inquiries || []).map((r) => "<tr>" +
-    td('<span class="iq-ref">' + dash(r.inquiry_ref) + "</span>") + td(dash(r.event_name)) + td(crmCustDate(r.event_date)) + td(dash(crmArrangementLabel(r.arrangement))) +
+    td('<span class="iq-ref">' + dash(r.inquiry_ref) + "</span>") + td(dash(crmInquiryFields(r).title)) + td(crmCustDate(r.event_date)) + td(dash(crmArrangementLabel(r.arrangement))) +
     td(crmOpsPill(r.stage, CRM_CUST_STATUS_CLASS)) + td(dash(r.assigned_staff || "Unassigned")) + td(crmCustDate(r.submitted_at)) + "</tr>");
 
   const bookingRows = (d.bookings || []).map((r) => "<tr>" +

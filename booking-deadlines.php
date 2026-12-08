@@ -1,6 +1,7 @@
 <?php
 
 require_once __DIR__ . '/bookings-schema.php';
+require_once __DIR__ . '/inquiry-common.php';
 require_once __DIR__ . '/quotations-schema.php';
 require_once __DIR__ . '/payments-schema.php';
 require_once __DIR__ . '/notifications-helper.php';
@@ -220,10 +221,10 @@ function queueFinalDepositReminder(AppDatabase $db, string $leadPk, array $quote
         [
             'heading' => 'Final Deposit Payment Reminder',
             'greeting' => $recipient['name'],
-            'message' => 'Your deposit payment for ' . $event . ' is due by ' . $deadlineText . '. If payment is not received by this deadline, the inquiry will be closed and the event date released.',
+            'message' => 'Your deposit payment for ' . arrangementOrderLabel($quote['arrangement'] ?? '', $quote['l_event_name'] ?? '') . ' is due by ' . $deadlineText . '. If payment is not received by this deadline, the inquiry will be closed and the requested service date released.',
             'rows' => [
                 'Customer name' => $recipient['name'],
-                'Event name' => $event,
+                'Inquiry title' => arrangementOrderLabel($quote['arrangement'] ?? '', $quote['l_event_name'] ?? ''),
                 'Transaction reference' => $quoteReference,
                 'Outstanding payment amount' => $amount,
                 'Payment deadline' => $deadlineText,
@@ -257,10 +258,10 @@ function queueFinalBalanceReminder(AppDatabase $db, int $bookingId, int $inquiry
         [
             'heading' => 'Final Full Payment Reminder',
             'greeting' => $recipient['name'],
-            'message' => 'The remaining balance for ' . $event . ' is due by ' . $deadlineText . '. If payment is not received by this deadline, the booking will be cancelled and the deposit is non-refundable.',
+            'message' => 'The remaining balance for ' . arrangementOrderLabel($currentBooking['arrangement'] ?? '', $currentBooking['event_title'] ?? '') . ' is due by ' . $deadlineText . '. If payment is not received by this deadline, the booking will be cancelled and the deposit is non-refundable.',
             'rows' => [
                 'Customer name' => $recipient['name'],
-                'Event name' => $event,
+                'Booking' => arrangementOrderLabel($currentBooking['arrangement'] ?? '', $currentBooking['event_title'] ?? ''),
                 'Transaction reference' => $reference,
                 'Outstanding payment amount' => quotePeso(bookingBalanceDue($currentBooking)),
                 'Payment deadline' => $deadlineText,
@@ -341,7 +342,7 @@ function processDepositDeadlines(AppDatabase $db, string $crm): array {
     $pk = quoteLeadPk($db);
     try { ensureColumn($db, $DB_CATERING ?? '', 'leads', 'decline_reason', 'TEXT NULL'); } catch (Throwable $e) { /* column already there */ }
         $rows = $db->prepare("SELECT q.*, qv.valid_until, qv.valid_until_time, qv.deposit_rate, qv.deposit_amount,
-                                     l.`$pk` AS lead_pk, l.event_date AS l_event_date, l.event_name AS l_event_name, l.customer_id AS l_customer_id,
+                                     l.`$pk` AS lead_pk, l.event_date AS l_event_date, l.event_name AS l_event_name, l.arrangement, l.customer_id AS l_customer_id,
                                  l.assigned_staff_id AS l_staff_id, l.assigned_staff_name AS l_staff_name
                           FROM quotations q JOIN quotation_versions qv ON qv.quotation_id=q.quotation_id AND qv.version_number=q.version
                           JOIN leads l ON l.`$pk` = q.inquiry_id
@@ -354,7 +355,8 @@ function processDepositDeadlines(AppDatabase $db, string $crm): array {
     $rows->execute([DEADLINES_APPLY_FROM]);
     foreach ($rows->fetchAll() as $q) {
         $iid = (int)$q['inquiry_id'];
-        $event = trim((string)$q['l_event_name']) !== '' ? trim((string)$q['l_event_name']) : 'your event';
+        $event = trim((string)$q['l_event_name']) !== '' ? trim((string)$q['l_event_name']) : 'your inquiry';
+        $service = arrangementOrderLabel($q['arrangement'] ?? '', $q['l_event_name'] ?? '');
         $from = trim((string)$q['l_staff_name']) !== '' ? trim((string)$q['l_staff_name']) : 'Catering Team';
         // same deadline the quotation / deposit checkout uses (quoteDepositDeadline), so they can never disagree
         $deadline = function_exists('quoteDepositDeadline') ? quoteDepositDeadline((string)$q['l_event_date'], $q['valid_until'] ?? null) : depositDeadlineDate((string)$q['l_event_date']);
@@ -422,14 +424,14 @@ function processDepositDeadlines(AppDatabase $db, string $crm): array {
                 $why = 'The deposit was not paid by ' . $dueText . ', so the inquiry was closed automatically.';
                 $db->prepare("UPDATE quotations SET status = 'Withdrawn', responded_at = COALESCE(responded_at, ?) WHERE quotation_id = ?")->execute([date('Y-m-d H:i:s'), $q['quotation_id']]);
                 syncNormalizedQuotationVersion($db, (int)$q['quotation_id']);
-                $db->prepare("UPDATE leads SET stage = 'Declined', decline_reason = ? WHERE `$pk` = ?")->execute([$why, $iid]);
-                deadlineSay($db, $crm, $iid, $from, 'Hello! We did not receive the ' . $money . ' deposit for **' . $event . '** by ' . $dueText
-                    . ', so we had to release the date and close this inquiry. If you still need catering, you are welcome to send a new inquiry and we will gladly help.');
+                $db->prepare("UPDATE leads SET stage = 'Cancelled', decline_reason = ? WHERE `$pk` = ?")->execute([$why, $iid]);
+                deadlineSay($db, $crm, $iid, $from, 'Hello! We did not receive the ' . $money . ' deposit for **' . $service . '** by ' . $dueText
+                    . ', so we had to release the date and close this inquiry. You are welcome to submit a new inquiry if you would like to proceed.');
                 notifySend($db, ['type' => 'lead', 'kind' => 'inquiry', 'ref' => $ref,
-                    'title' => 'Inquiry closed: deposit not paid',
-                    'message' => $event . ' (' . $ref . ') was closed because the deposit was not paid by ' . $dueText . '.',
+                    'title' => 'Inquiry cancelled: deposit not paid',
+                    'message' => arrangementInquiryTitle($q['arrangement'] ?? '', $q['l_event_name'] ?? '') . ' (' . $ref . ') was cancelled because the deposit was not paid by ' . $dueText . '.',
                     'user_ids' => $staffIds,
-                    'customer' => ['title' => 'Inquiry closed', 'message' => 'Your inquiry for ' . $event . ' was closed because the deposit was not paid by ' . $dueText . '.'],
+                    'customer' => ['title' => 'Inquiry cancelled', 'message' => 'Your inquiry was cancelled because the deposit was not paid by ' . $dueText . '.'],
                     '_throw_on_failure' => true]);
                 $db->commit();
             } catch (Throwable $e) {
@@ -449,16 +451,17 @@ function processDepositDeadlines(AppDatabase $db, string $crm): array {
                     $recipient['email'],
                     $recipient['name'],
                     'inquiry_declined',
-                    'Inquiry closed - ' . $ref,
+                    'Inquiry cancelled - ' . $ref,
                     [
-                        'heading' => 'Inquiry Closed',
+                        'heading' => 'Inquiry Cancelled',
                         'greeting' => $recipient['name'],
-                        'message' => 'Your inquiry was closed because the required deposit was not received by the deadline.',
+                        'message' => 'Your inquiry was cancelled because the required deposit was not received by the deadline.',
                         'rows' => [
                             'Inquiry reference' => $ref,
-                            'Event name' => $event,
+                            'Inquiry title' => $service,
+                            ucfirst(arrangementDateLabel($q['arrangement'] ?? '')) => !empty($q['l_event_date']) ? quoteDay($q['l_event_date']) : '',
                             'Deposit deadline' => $dueText,
-                            'Status' => 'Declined',
+                            'Status' => 'Cancelled',
                         ],
                         'button_text' => 'View My Inquiries',
                         'button_url' => EmailNotificationService::customerAppUrl($db, 'customer-inquiries.html'),
@@ -482,11 +485,12 @@ function processDepositDeadlines(AppDatabase $db, string $crm): array {
         try {
             if (!deadlineClaim($db, 'dep2', (int)$q['quotation_id'], $stage)) { $db->rollBack(); continue; }
             $step = $q['status'] === 'Accepted' ? 'Please pay the' : 'Please accept the quotation and pay the';
-            deadlineSay($db, $crm, $iid, $from, 'Hi! A friendly reminder for **' . $event . '**: ' . $step . ' **' . $money . '** deposit by **' . $dueText . '**' . deadlineWhenParen($stage, $left, $remindEnd)
-                . ' to reserve your event date. If the deposit is not paid by then, the inquiry is closed automatically and the date is released. '
+            deadlineSay($db, $crm, $iid, $from, 'Hi! A friendly reminder for **' . $service . '**: ' . $step . ' **' . $money . '** deposit by **' . $dueText . '**' . deadlineWhenParen($stage, $left, $remindEnd)
+                . ' to reserve your requested date. If the deposit is not paid by then, the inquiry is closed automatically and the date is released. '
                 . 'Open your inquiry and tap Pay deposit, or message me here if you have questions.');
             notifySend($db, ['type' => 'lead', 'kind' => 'inquiry', 'ref' => $ref, 'title' => 'Deposit due ' . deadlineWhenStage($stage, $left, $remindEnd),
-                'message' => 'Please pay the ' . $money . ' deposit for ' . $event . ' by ' . $dueText . '.',
+                'message' => 'The ' . $money . ' deposit for the ' . arrangementServiceLabel($q['arrangement'] ?? '', $q['l_event_name'] ?? '') . ' (' . $ref . ') is due by ' . $dueText . '.',
+                'customer' => ['title' => 'Deposit due ' . deadlineWhenStage($stage, $left, $remindEnd), 'message' => 'Please pay the ' . $money . ' deposit for ' . $service . ' by ' . $dueText . '.'],
                 'user_ids' => [$customerId], 'include_admins' => false, '_throw_on_failure' => true]);
             $db->commit();
             $res['reminded']++;
@@ -511,7 +515,8 @@ function processBalanceDeadlines(AppDatabase $db, string $crm): array {
     foreach ($st->fetchAll() as $b) {
         $bid = (int)$b['booking_id'];
         $iid = (int)($b['inquiry_id'] ?? 0);
-        $event = trim((string)($b['event_title'] ?? '')) !== '' ? trim((string)$b['event_title']) : 'your event';
+        $event = trim((string)($b['event_title'] ?? '')) !== '' ? trim((string)$b['event_title']) : 'your order';
+        $service = arrangementOrderLabel($b['arrangement'] ?? '', $b['event_title'] ?? '');
         $from = trim((string)($b['assigned_staff'] ?? '')) !== '' ? trim((string)$b['assigned_staff']) : 'Catering Team';
         $ref = $b['booking_ref'] ?: 'BK-' . str_pad((string)$bid, 4, '0', STR_PAD_LEFT);
         // The deadline is the "Pay by" date + time the Sales Staff set on the open payment request (never later than the day before the event).
@@ -559,7 +564,7 @@ function processBalanceDeadlines(AppDatabase $db, string $crm): array {
                 $db->prepare("UPDATE payments SET payment_status = 'EXPIRED' WHERE booking_id = ? AND payment_type = 'BALANCE' AND payment_status = 'PENDING'")
                    ->execute([$bid]);
                 $db->prepare("UPDATE payment_requests SET status = 'Cancelled' WHERE booking_id = ? AND status = 'Pending'")->execute([$bid]);
-                deadlineSay($db, $crm, $iid, $from, 'Hello! We did not receive the remaining balance of **' . $money . '** for **' . $event . '** by ' . $deadlineText
+                deadlineSay($db, $crm, $iid, $from, 'Hello! We did not receive the remaining balance of **' . $money . '** for **' . $service . '** by ' . $deadlineText
                     . ', so the booking has been cancelled and the food and service will not proceed. As stated in our policy, the deposit is non-refundable. '
                     . 'If you already paid or think this is a mistake, please message us here right away.');
                 $db->commit();
@@ -570,9 +575,9 @@ function processBalanceDeadlines(AppDatabase $db, string $crm): array {
             }
             notifySend($db, ['type' => 'deal', 'kind' => 'booking', 'ref' => $ref,
                 'title' => 'Booking cancelled: unpaid balance',
-                'message' => ($b['customer_name'] ?: 'The customer') . ' did not pay ' . $money . ' for ' . $event . ' (' . $ref . ') by ' . $deadlineText . '. The booking was cancelled.',
+                'message' => ($b['customer_name'] ?: 'The customer') . ' did not pay ' . $money . ' for the ' . arrangementServiceLabel($b['arrangement'] ?? '', $b['event_title'] ?? '') . ' (' . $ref . ') by ' . $deadlineText . '. The booking was cancelled.',
                 'user_ids' => $ids,
-                'customer' => ['title' => 'Booking cancelled', 'message' => 'Your booking for ' . $event . ' was cancelled because the balance of ' . $money . ' was not paid by ' . $deadlineText . '. The deposit is non-refundable.']]);
+                'customer' => ['title' => 'Booking cancelled', 'message' => 'Your booking was cancelled because the remaining balance of ' . $money . ' was not paid by ' . $deadlineText . '. The deposit is non-refundable.']]);
             try {
                 $customerId = (int)($cur['customer_id'] ?? 0);
                 $recipient = EmailNotificationService::customerRecipient($db, $customerId);
@@ -589,7 +594,8 @@ function processBalanceDeadlines(AppDatabase $db, string $crm): array {
                         'message' => 'Your booking was cancelled because the remaining balance was not received by the payment deadline. The deposit is non-refundable.',
                         'rows' => [
                             'Booking reference' => $ref,
-                            'Event name' => $event,
+                            'Booking' => $service,
+                            ucfirst(arrangementDateLabel($b['arrangement'] ?? '')) => !empty($b['event_date']) ? quoteDay($b['event_date']) : '',
                             'Balance deadline' => $deadlineText,
                             'Unpaid balance' => $money,
                             'Status' => 'Cancelled',
@@ -627,10 +633,11 @@ function processBalanceDeadlines(AppDatabase $db, string $crm): array {
             continue;
         }
         try {
-            deadlineSay($db, $crm, $iid, $from, 'Hi! A reminder for **' . $event . '**: please pay the remaining balance of **' . $money . '** on or before **' . $deadlineText . '**' . deadlineWhenParen($stage, $left, $deadlineAt)
+            deadlineSay($db, $crm, $iid, $from, 'Hi! A reminder for **' . $service . '**: please pay the remaining balance of **' . $money . '** on or before **' . $deadlineText . '**' . deadlineWhenParen($stage, $left, $deadlineAt)
                 . '. Tap Pay Now below to pay online (GCash or Maya). Bookings with an unpaid balance after that date are cancelled automatically, and the deposit is non-refundable.', $reqId);
             notifySend($db, ['type' => 'deal', 'kind' => 'booking', 'ref' => $ref, 'title' => 'Balance due ' . deadlineWhenStage($stage, $left, $deadlineAt),
-                'message' => 'Please pay the remaining ' . $money . ' for ' . $event . ' by ' . $deadlineText . ' or the booking is cancelled.',
+                'message' => 'The remaining ' . $money . ' for the ' . arrangementServiceLabel($b['arrangement'] ?? '', $b['event_title'] ?? '') . ' (' . $ref . ') is due by ' . $deadlineText . ' or the booking will be cancelled.',
+                'customer' => ['title' => 'Balance due ' . deadlineWhenStage($stage, $left, $deadlineAt), 'message' => 'Please pay the remaining ' . $money . ' for ' . $service . ' by ' . $deadlineText . ' or the booking will be cancelled.'],
                 'user_ids' => [(int)$b['customer_id']], 'include_admins' => false]);
             $res['reminded']++;
         } catch (Throwable $e) {
@@ -667,7 +674,8 @@ function processEventReminders(AppDatabase $db, string $crm): array {
         $kind = $isToday ? 'event_day' : 'event_eve';
         if (!deadlineClaim($db, $kind, $bid, 1)) continue;
         try {
-            $event = trim((string)($b['event_title'] ?? '')) !== '' ? trim((string)$b['event_title']) : 'your event';
+            $event = trim((string)($b['event_title'] ?? '')) !== '' ? trim((string)$b['event_title']) : 'your order';
+            $service = arrangementServiceLabel($b['arrangement'] ?? '', $b['event_title'] ?? '');
             $from  = trim((string)($b['assigned_staff'] ?? '')) !== '' ? trim((string)$b['assigned_staff']) : 'Catering Team';
             $ref   = $b['booking_ref'] ?: 'BK-' . str_pad((string)$bid, 4, '0', STR_PAD_LEFT);
             $label = eventTimeLabel($b['arrangement'] ?? '');                 // Pickup time / Delivery time / Event time
@@ -677,24 +685,28 @@ function processEventReminders(AppDatabase $db, string $crm): array {
             $timePart = $time !== '' ? ', ' . strtolower($label) . ' ' . $time : '';
             $where = trim((string)($b['location'] ?? ''));
             $customerText = $isToday
-                ? 'Good morning! Your event **' . $event . '** is today (' . $day . ')' . ($time !== '' ? '. ' . $label . ': **' . $time . '**' : '') . '.'
-                : 'Hi! A reminder that your event **' . $event . '** is tomorrow, **' . $day . '**' . ($time !== '' ? '. ' . $label . ': **' . $time . '**' : '') . '.';
+                ? 'Good morning! Your ' . $service . ' is scheduled for today (' . $day . ')' . ($time !== '' ? '. ' . $label . ': **' . $time . '**' : '') . '.'
+                : 'Hi! A reminder that your ' . $service . ' is scheduled for tomorrow, **' . $day . '**' . ($time !== '' ? '. ' . $label . ': **' . $time . '**' : '') . '.';
             if ($where !== '') $customerText .= ' Location: ' . $where . '.';
             $customerText .= $isToday
                 ? ' Our team is all set. If you need anything, message us here.'
-                : ' Please make sure someone is ready to receive the order. If you need to change anything, message us here as early as possible.';
+                : (arrangementCanonical((string)($b['arrangement'] ?? '')) === 'pickup'
+                    ? ' Please remember to pick up your order. If you need to change anything, message us here as early as possible.'
+                    : (arrangementCanonical((string)($b['arrangement'] ?? '')) === 'delivery'
+                        ? ' Please make sure someone is ready to receive the delivery. If you need to change anything, message us here as early as possible.'
+                        : ' Please make sure someone is ready at the venue. If you need to change anything, message us here as early as possible.'));
             deadlineSay($db, $crm, $iid, $from, $customerText);
 
             $customerId = (int)$b['customer_id'];
             notifySend($db, ['type' => 'deal', 'kind' => 'booking', 'ref' => $ref,
-                'title' => $isToday ? 'Your event is today' : 'Your event is tomorrow',
-                'message' => $event . ' (' . $ref . ') is ' . $when . $timePart . '.',
+                'title' => $isToday ? 'Your order is today' : 'Your order is tomorrow',
+                'message' => $service . ' (' . $ref . ') is scheduled for ' . $when . $timePart . '.',
                 'user_ids' => [$customerId], 'include_admins' => false]);
             // staff: the assigned Sales Staff + Admin / Manager (notifySend adds them)
             $who = trim((string)($b['customer_name'] ?? '')) !== '' ? $b['customer_name'] : 'The customer';
             notifySend($db, ['type' => 'deal', 'kind' => 'booking', 'ref' => $ref,
-                'title' => $isToday ? 'Event Today' : 'Event Tomorrow',
-                'message' => $event . ' (' . $ref . ') for ' . $who . ' is ' . $when . $timePart . '.',
+                'title' => $isToday ? 'Service Today' : 'Service Tomorrow',
+                'message' => 'The ' . $service . ' (' . $ref . ') for ' . $who . ' is scheduled for ' . $when . $timePart . '.',
                 'user_ids' => !empty($b['assigned_staff_id']) ? [(int)$b['assigned_staff_id']] : [],
                 'exclude_user_id' => $customerId]);
             $res[$isToday ? 'day' : 'eve']++;

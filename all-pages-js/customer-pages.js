@@ -14,6 +14,27 @@ function crmCustomerArrangementLabel(value) {
   return /^buffet(\s+(with\s+)?set-?\s?up|\s+service)?$/i.test(s) ? "On-site Catering" : s;
 }
 
+function crmCustomerInquiryTitle(record) {
+  record = record && typeof record === "object" ? record : {};
+  var arrangement = String(record.arrangement || record.service_arrangement || "");
+  if (/pick/i.test(arrangement)) return "Pickup Inquiry";
+  if (/deliver/i.test(arrangement)) return "Delivery Inquiry";
+  var eventName = String(record.event_name || record.event_title || record.eventName || "").trim();
+  return eventName || "Catering Inquiry";
+}
+
+function crmDeduplicateServingText(value) {
+  var text = String(value == null ? "" : value).trim();
+  return text.replace(/\s*\(([^()]*)\)\s*$/, function (group, duplicate, offset, full) {
+    var normalize = function (part) {
+      return String(part).toLowerCase().replace(/pax/g, "").replace(/[–—−]/g, "-").replace(/[^a-z0-9-]/g, "");
+    };
+    var prefix = full.slice(0, offset).trim();
+    var copy = normalize(duplicate);
+    return copy && normalize(prefix).slice(-copy.length) === copy ? "" : group;
+  }).trim();
+}
+
 /* ---------- Session guard: when any API answers "session expired" (401), go to the login page ---------- */
 (function () {
   if (window.__crmSessionGuard || typeof window.fetch !== "function") return;
@@ -55,8 +76,12 @@ function crmCustomerArrangementLabel(value) {
   var IW_API = "customer-inquiries-api.php"; // update this path when the backend endpoint is added
   var MENU_API = "menu-management.php";      // the menu Admin / Manager maintain (Menu Management)
   var MODAL_ID = "inquiryWizardModal";
-  var TITLES = ["Menu & Dishes", "Event Details", "Additional Info", "Review & Submit"];
+  var TITLES = ["Service Arrangement", "Menu & Dishes", "Event Details", "Additional Info", "Review & Submit"];
   var TOTAL = TITLES.length;
+
+  function inquiryStepTitle(step, arrangement) {
+    return step === 3 && !/buffet/i.test(String(arrangement || "")) ? "Order Details" : TITLES[step - 1];
+  }
 
   /* ---------- date and response helpers ---------- */
   function todayISO() {
@@ -107,10 +132,15 @@ function crmCustomerArrangementLabel(value) {
 
   /* Pickup / Delivery / Event time: 8:00 AM - 8:00 PM (keep equal to EVENT_TIME_MIN / EVENT_TIME_MAX in inquiry-common.php). */
   var EVENT_TIME_MIN = "08:00", EVENT_TIME_MAX = "20:00";
-  function earliestDateMessage() {
+  function earliestDateMessage(arrangement) {
+    var arrangementText = String(arrangement || "");
+    var pickup = /pick/i.test(arrangementText);
+    var delivery = /deliver/i.test(arrangementText);
+    var dateLabel = pickup ? "pickup date" : delivery ? "delivery date" : "event date";
+    var datePhrase = !pickup && !delivery ? "an event date" : "a " + dateLabel;
     return afterSubmitCutoff()
-      ? "Inquiries sent at or after " + cutoffLabel() + " need an event date at least " + minEventLeadDays() + " days from today (earliest: " + longDate(minEventISO()) + ")."
-      : "Please choose a date at least " + MIN_EVENT_LEAD_DAYS + " days from today (earliest: " + longDate(minEventISO()) + ").";
+      ? "Inquiries sent at or after " + cutoffLabel() + " need " + datePhrase + " at least " + minEventLeadDays() + " days from today (earliest: " + longDate(minEventISO()) + ")."
+      : "Please choose " + datePhrase + " at least " + MIN_EVENT_LEAD_DAYS + " days from today (earliest: " + longDate(minEventISO()) + ").";
   }
   function time12(hhmm) {
     var m = /^(\d{1,2}):(\d{2})/.exec(String(hhmm || ""));
@@ -189,9 +219,13 @@ function crmCustomerArrangementLabel(value) {
     };
 
     var state = { step: 1, dirty: false, busy: false, opening: false, bs: null };
+    var revisionRequest = null;
+    var revisionBaseline = "";
+    var revisionUnavailableItems = [];
     var pickupLocation = "";
     var pickupLocationLoaded = false;
     var pickupLocationLoading = false;
+    var pickupLocationPromise = null;
     var pickupLocationError = "";
     var currentArrangement = null;
 
@@ -207,10 +241,11 @@ function crmCustomerArrangementLabel(value) {
     }
 
     function loadPickupLocation() {
-      if (pickupLocationLoaded || pickupLocationLoading) return;
+      if (pickupLocationLoaded) return Promise.resolve(true);
+      if (pickupLocationLoading) return pickupLocationPromise || Promise.resolve(false);
       pickupLocationLoading = true;
       pickupLocationError = "";
-      fetch(IW_API + "?action=pickup_location", {
+      pickupLocationPromise = fetch(IW_API + "?action=pickup_location", {
         method: "GET",
         credentials: "same-origin",
         headers: { Accept: "application/json" },
@@ -229,13 +264,17 @@ function crmCustomerArrangementLabel(value) {
         .finally(function () {
           pickupLocationLoading = false;
           syncArrangementFields(false);
+          pickupLocationPromise = null;
         });
+      return pickupLocationPromise;
     }
 
     /* --- field + error helpers --- */
     function setError(inputId, errId, message) {
-      // a custom dropdown keeps its value in a hidden input; the visible control is "<id>Toggle"
-      var input = inputId ? ($(inputId + "Toggle") || $(inputId)) : null;
+      // The arrangement selection is represented by its card group.
+      var input = inputId
+        ? (inputId === "iwArrangement" ? $("iwArrangementCards") : ($(inputId + "Toggle") || $(inputId)))
+        : null;
       var err = $(errId);
       if (err) {
         err.textContent = message || "";
@@ -260,18 +299,14 @@ function crmCustomerArrangementLabel(value) {
     function lineLabel(line) {
       var q = line.quantity;
       if (line.tierName) return line.input.value + " - " + line.tierName + " (" + peso(line.unitPrice) + ")" + (q > 1 ? " x" + q : "");
-      if (line.item.category === "Bilao") {
-        // This format is parsed by the existing inquiry API as a fixed-price item with a quantity.
-        return line.input.value + " -  (" + peso(line.unitPrice) + ") x" + q;
-      }
-      return line.input.value;
+      return line.input.value + " -  (" + peso(line.unitPrice) + ") x" + q;
     }
 
-    // how many of a fixed-price dish the customer wants (its + / - stepper); 1 when there is none
+    // how many of a fixed-price dish the customer wants (its + / - stepper); 0 when unselected
     function dishQty(wrap) {
       var qv = wrap ? wrap.querySelector(".iw-quantity-control .iw-qty-val") : null;
-      var n = qv ? parseInt(qv.value, 10) : 1;
-      return n > 0 ? n : 1;
+      var n = qv ? parseInt(qv.value, 10) : 0;
+      return n > 0 ? n : 0;
     }
 
     /* How many guests the chosen dishes can feed: each size says "20-25 PAX" -> its top number x quantity, and the
@@ -301,8 +336,8 @@ function crmCustomerArrangementLabel(value) {
     function checkedPackage() { return ""; }
 
     /* --- menu (loaded from menu-management.php, grouped by category) --- */
-    var MENU_ORDER = ["Lechon", "Bilao", "Viands"];
-    var menuLoaded = false, menuLoading = false;
+    var MENU_ORDER = ["Solo Orders", "Chicken Wings", "Chicken Inasal", "Fried Chicken with Rice", "Best Sellers", "Silog Meals", "Bilao", "Party Trays", "Lechon"];
+    var menuLoaded = false, menuLoading = false, loadedMenuArrangement = "", menuLoadSequence = 0;
     var activeMenuCategory = "All Menu";
 
     function el(tag, cls, text) {
@@ -319,6 +354,52 @@ function crmCustomerArrangementLabel(value) {
     function itemPrice(item) {
       var match = String(item && item.price || "").replace(/,/g, "").match(/\d+(?:\.\d+)?/);
       return match ? Number(match[0]) : 0;
+    }
+
+    function menuArrangementFilter() {
+      return $("iwArrangement").value;
+    }
+
+    function renderMenuCategories(categories) {
+      var nav = $("iwCategoryTabs");
+      var menuCategories = Array.isArray(categories) ? categories.filter(Boolean) : [];
+      var keys = ["All Menu"].concat(menuCategories);
+      var existing = Array.prototype.map.call(nav.querySelectorAll("[data-iw-category]"), function (button) {
+        return button.getAttribute("data-iw-category");
+      });
+      if (JSON.stringify(existing) !== JSON.stringify(keys)) {
+        nav.textContent = "";
+        keys.forEach(function (category) {
+          var button = el("button", "iw-category-tab", category);
+          button.type = "button";
+          button.setAttribute("data-iw-category", category);
+          button.setAttribute("aria-pressed", "false");
+          nav.appendChild(button);
+        });
+      }
+      if (menuCategories.indexOf(activeMenuCategory) === -1) activeMenuCategory = "All Menu";
+      applyMenuCategory();
+    }
+
+    function menuSelectionSnapshot() {
+      var selected = {};
+      selectedMenuLines().forEach(function (line) {
+        var id = String(line.item.id);
+        if (!selected[id]) selected[id] = { tiers: {}, checked: false, quantity: 1, lines: [] };
+        var tier = line.tierName && (line.item.tiers || []).filter(function (candidate) {
+          return String(candidate.name) === String(line.tierName);
+        })[0];
+        selected[id].lines.push({
+          id: id, name: line.item.name, tier: line.tierName || "", tier_id: tier ? (tier.id || tier.tier_id || null) : null,
+          quantity: line.quantity, unit_price: line.unitPrice
+        });
+        if (line.tierName) selected[id].tiers[line.tierName] = line.quantity;
+        else {
+          selected[id].checked = true;
+          selected[id].quantity = line.quantity;
+        }
+      });
+      return selected;
     }
 
     function pesoDisplay(n) {
@@ -343,7 +424,8 @@ function crmCustomerArrangementLabel(value) {
       var box = el("div", "iw-serving-config");
       box.setAttribute("role", "group");
       box.setAttribute("aria-label", (it.category === "Lechon" ? "Kilogram sizes" : "Serving sizes") + " for " + it.name);
-      box.appendChild(el("p", "iw-serving-label", it.category === "Lechon" ? "Choose kilogram size" : "Choose serving capacity"));
+      var pickerLabel = it.category === "Lechon" ? "Choose kilogram size" : (it.category === "Chicken Wings" ? "Choose flavor" : "Choose serving capacity");
+      box.appendChild(el("p", "iw-serving-label", pickerLabel));
       var options = el("div", "iw-tier-options");
       (it.tiers || []).forEach(function (t) {
         var opt = el("div", "iw-tier-opt");
@@ -364,7 +446,7 @@ function crmCustomerArrangementLabel(value) {
       return box;
     }
 
-    // the - [number] + control; min is 0 for a size and 1 for a fixed-price dish
+    // the - [number] + control; quantities cannot fall below the supplied minimum
     function buildStepper(label, min) {
       var stepper = el("div", "iw-qty-stepper");
       var minus = el("button", "iw-qty-btn", "−");
@@ -373,6 +455,7 @@ function crmCustomerArrangementLabel(value) {
       qv.type = "number"; qv.className = "iw-qty-val"; qv.min = String(min); qv.max = "20";
       qv.defaultValue = String(min); qv.value = String(min);
       qv.setAttribute("aria-label", "Quantity for " + label);
+      minus.disabled = min === 0;
       var plus = el("button", "iw-qty-btn", "+");
       plus.type = "button"; plus.setAttribute("aria-label", "Increase quantity for " + label);
       function refreshQuantity() {
@@ -380,6 +463,7 @@ function crmCustomerArrangementLabel(value) {
         if (!(count >= min)) count = min;
         if (count > 20) count = 20;
         qv.value = String(count);
+        minus.disabled = count <= min;
         state.dirty = true;
         if (typeof updateCount === "function") updateCount();
       }
@@ -396,16 +480,45 @@ function crmCustomerArrangementLabel(value) {
     function buildQuantityControl(it) {
       var box = el("div", "iw-quantity-control");
       box.appendChild(el("span", "iw-quantity-label", "Quantity"));
-      var stepper = buildStepper(it.name, 1);
+      var stepper = buildStepper(it.name, 0);
       stepper.querySelector(".iw-qty-val").name = "qty_" + it.id;
       box.appendChild(stepper);
       return box;
     }
 
-    function renderMenu(items) {
+    function renderMenu(items, categories, selection) {
       var box = $("iwMenu");
+      selection = selection || {};
+      var isRevisionSelection = selection.__revision === true;
+      var selectionById = isRevisionSelection ? selection.items : selection;
+      if (isRevisionSelection) revisionUnavailableItems = [];
+      renderMenuCategories(categories);
       box.textContent = "";
-      if (!items.length) { menuMessage("The menu is empty right now. Please check back soon."); return; }
+      function markUnavailable(id, savedLine) {
+        var line = Object.assign({ id: String(id), name: "Saved menu item", tier: "", quantity: 1, unit_price: null }, savedLine || {});
+        line.id = String(id);
+        var duplicate = revisionUnavailableItems.some(function (existing) {
+          return existing.id === line.id && existing.tier === line.tier && Number(existing.quantity) === Number(line.quantity);
+        });
+        if (!duplicate) revisionUnavailableItems.push(line);
+      }
+      if (!items.length) {
+        if (isRevisionSelection || revisionRequest) {
+          Object.keys(selectionById).forEach(function (id) {
+            var saved = selectionById[id];
+            (saved.lines || []).forEach(function (line) { markUnavailable(id, line); });
+          });
+        }
+        menuMessage("The menu is empty right now. Please check back soon.");
+        return;
+      }
+      var itemIds = {};
+      items.forEach(function (item) { itemIds[String(item.id)] = true; });
+      if (revisionRequest || isRevisionSelection) {
+        Object.keys(selectionById).forEach(function (id) {
+          if (!itemIds[id]) (selectionById[id].lines || []).forEach(function (line) { markUnavailable(id, line); });
+        });
+      }
       var categoryOrder = MENU_ORDER.slice();
       items.slice().sort(function (a, b) {
         var ai = categoryOrder.indexOf(a.category), bi = categoryOrder.indexOf(b.category);
@@ -442,13 +555,12 @@ function crmCustomerArrangementLabel(value) {
         var details = el("span", "iw-dish-details");
         var titleLine = el("span", "iw-dish-title-line");
         titleLine.appendChild(el("span", "iw-dish-name", it.name));
-        if (it.category) titleLine.appendChild(el("span", "iw-category-pill", it.category));
         details.appendChild(titleLine);
         details.appendChild(el("span", "iw-dish-summary"));
         var chevron = el("i", "bi bi-chevron-down iw-dish-chevron"); chevron.setAttribute("aria-hidden", "true");
         head.appendChild(media); head.appendChild(details); head.appendChild(chevron);
 
-        // opened part: sizes (or the fixed price), quantity, and Add / Remove
+        // opened part: sizes (or the fixed price) and quantity
         var body = el("div", "iw-dish-body");
         body.id = "iwDishBody" + it.id;
         body.hidden = true;
@@ -463,16 +575,57 @@ function crmCustomerArrangementLabel(value) {
           }
           var actions = el("div", "iw-dish-actions");
           actions.appendChild(buildQuantityControl(it));
-          var action = el("button", "btn px-4 iw-dish-action");
-          action.type = "button";
-          action.setAttribute("data-iw-pick", input.id);
-          actions.appendChild(action);
           body.appendChild(actions);
         }
-
         wrap.appendChild(input);
         wrap.appendChild(head);
         wrap.appendChild(body);
+        var saved = selectionById[String(it.id)];
+        if (saved) {
+          if (it.tiers && it.tiers.length) {
+            var savedTiers = Object.assign({}, saved.tiers || {});
+            if (saved.lines && saved.lines.length) {
+              saved.lines.forEach(function (line) {
+                var tier = null;
+                if (line.tier_id !== null && line.tier_id !== undefined) {
+                  tier = it.tiers.filter(function (candidate) { return String(candidate.id || candidate.tier_id) === String(line.tier_id); })[0] || null;
+                }
+                if (!tier && line.tier) {
+                  tier = it.tiers.filter(function (candidate) { return String(candidate.name).toLowerCase() === String(line.tier).toLowerCase(); })[0] || null;
+                }
+                if (!tier && !line.tier && line.unit_price !== null) {
+                  var priceMatches = it.tiers.filter(function (candidate) { return Number(candidate.price) === Number(line.unit_price); });
+                  if (priceMatches.length === 1) tier = priceMatches[0];
+                }
+                if (tier) savedTiers[tier.name] = Number(line.quantity) || 1;
+                else markUnavailable(it.id, line);
+              });
+            } else if (!Object.keys(savedTiers).length && saved.checked && saved.price !== null) {
+              var priceMatches = it.tiers.filter(function (tier) { return Number(tier.price) === Number(saved.price); });
+              if (priceMatches.length === 1) savedTiers[priceMatches[0].name] = saved.quantity || 1;
+              else markUnavailable(it.id, { name: it.name, tier: "", quantity: saved.quantity || 1, unit_price: saved.price });
+            }
+            Array.prototype.slice.call(wrap.querySelectorAll(".iw-tier-opt .iw-qty-val")).forEach(function (qv) {
+              qv.value = String(savedTiers[qv.getAttribute("data-tier-name")] || 0);
+            });
+            input.checked = Object.keys(savedTiers).some(function (name) { return savedTiers[name] > 0; });
+          } else {
+            if (saved.lines && saved.lines.length) {
+              saved.lines.forEach(function (line) {
+                if (line.tier) markUnavailable(it.id, line);
+                else {
+                  input.checked = true;
+                  var quantity = wrap.querySelector(".iw-quantity-control .iw-qty-val");
+                  if (quantity) quantity.value = String(line.quantity || 1);
+                }
+              });
+            } else if (saved.checked) {
+              input.checked = true;
+              var quantity = wrap.querySelector(".iw-quantity-control .iw-qty-val");
+              if (quantity) quantity.value = String(saved.quantity);
+            }
+          }
+        }
         refreshDishCard(wrap);
         box.appendChild(wrap);
       });
@@ -499,7 +652,7 @@ function crmCustomerArrangementLabel(value) {
       else if (below > 0) box.scrollTop += Math.min(above, below);
     }
 
-    // closed-card text (starting price, or the chosen sizes) and, for a fixed-price dish, the Add / Remove button
+    // closed-card text (starting price, or the chosen sizes and quantity)
     function refreshDishCard(wrap) {
       var item = wrap.__menuItem;
       var input = wrap.querySelector(".iw-dish-checkbox");
@@ -509,10 +662,19 @@ function crmCustomerArrangementLabel(value) {
       var chosen = [];
       Array.prototype.slice.call(wrap.querySelectorAll(".iw-tier-opt .iw-qty-val")).forEach(function (qv) {
         var n = parseInt(qv.value, 10) || 0;
+        var minus = qv.parentNode.querySelector(".iw-qty-btn");
+        if (minus) minus.disabled = n === 0;
         qv.closest(".iw-tier-opt").classList.toggle("is-picked", n > 0);
         if (n > 0) chosen.push(qv.getAttribute("data-tier-name") + " \u00D7 " + n);
       });
       if (hasTiers) input.checked = chosen.length > 0;   // the dish counts as selected while any size is above 0
+      else {
+        var quantity = dishQty(wrap);
+        var quantityInput = wrap.querySelector(".iw-quantity-control .iw-qty-val");
+        var quantityMinus = quantityInput && quantityInput.parentNode.querySelector(".iw-qty-btn");
+        if (quantityMinus) quantityMinus.disabled = quantity === 0;
+        input.checked = quantity > 0;
+      }
       var picked = input.checked;
       var text = "";
       if (picked) {
@@ -527,11 +689,6 @@ function crmCustomerArrangementLabel(value) {
         text = pesoDisplay(itemPrice(item));
       }
       summary.textContent = text;
-      var action = wrap.querySelector(".iw-dish-action");
-      if (!action) return;
-      action.textContent = picked ? "Remove" : "Add to inquiry";
-      action.classList.toggle("modal-btn-save", !picked);
-      action.classList.toggle("modal-btn-cancel", picked);
     }
 
     function applyMenuCategory() {
@@ -550,23 +707,40 @@ function crmCustomerArrangementLabel(value) {
       if (wrap) wrap.querySelectorAll(".iw-tier-opt .iw-qty-val").forEach(function (qv) { qv.value = "0"; });
     }
 
-    function loadMenu(force) {
-      if (menuLoading || (menuLoaded && !force)) return;
+    function loadMenu(force, requestedArrangement, requestedSelection) {
+      var arrangement = requestedArrangement === undefined ? menuArrangementFilter() : requestedArrangement;
+      if (!arrangement) return Promise.resolve(false);
+      if (menuLoaded && !force && loadedMenuArrangement === arrangement) return Promise.resolve(true);
+      var requestId = ++menuLoadSequence;
+      var selection = requestedSelection || (menuLoaded ? menuSelectionSnapshot() : {});
+      menuLoaded = false;
       menuLoading = true;
       menuMessage("Loading menu...");
-      fetch(MENU_API + "?action=list", { credentials: "same-origin", headers: { Accept: "application/json" }, cache: "no-store" })
+      var params = new URLSearchParams({ action: "list", audience: "customer" });
+      params.set("arrangement", arrangement);
+      return fetch(MENU_API + "?" + params.toString(), { credentials: "same-origin", headers: { Accept: "application/json" }, cache: "no-store" })
         .then(readJson)
         .then(function (res) {
           if (!res.ok || !res.json || !res.json.success) throw new Error((res.json && res.json.message) || "Unable to load the menu.");
-          renderMenu(Array.isArray(res.json.items) ? res.json.items : []);
+          if (requestId !== menuLoadSequence) return false;
+          renderMenu(Array.isArray(res.json.items) ? res.json.items : [], res.json.categories, selection);
           menuLoaded = true;
+          loadedMenuArrangement = arrangement;
           updateCount();
+          return true;
         })
         .catch(function (error) {
+          if (requestId !== menuLoadSequence) return false;
+          menuLoaded = false;
           console.error("Menu load failed:", error);
           menuMessage("We could not load the menu right now.", true);
+          return false;
         })
-        .then(function () { menuLoading = false; });
+        .then(function (loaded) {
+          if (requestId !== menuLoadSequence) return false;
+          menuLoading = false;
+          return Boolean(loaded && menuLoaded && loadedMenuArrangement === arrangement);
+        });
     }
 
     // what the customer ordered: one line for each chosen size, or one line for a dish without sizes
@@ -604,8 +778,9 @@ function crmCustomerArrangementLabel(value) {
       var lines = selectedMenuLines();
       var subtotal = 0;
       if (els.count) {
-        els.count.textContent = String(lines.length);
-        els.count.setAttribute("aria-label", lines.length + " selected items");
+        var selectedCount = lines.length + revisionUnavailableItems.length;
+        els.count.textContent = String(selectedCount);
+        els.count.setAttribute("aria-label", selectedCount + " selected items");
       }
       if (els.selectedItems) els.selectedItems.textContent = "";
       lines.forEach(function (line) {
@@ -636,6 +811,24 @@ function crmCustomerArrangementLabel(value) {
         row.appendChild(media); row.appendChild(copy); row.appendChild(quantityBadge); row.appendChild(remove);
         if (els.selectedItems) els.selectedItems.appendChild(row);
       });
+      revisionUnavailableItems.forEach(function (line, index) {
+        var row = el("li", "iw-selected-row is-unavailable");
+        var media = el("span", "iw-selected-media");
+        media.appendChild(el("i", "bi bi-image", ""));
+        var copy = el("span", "iw-selected-copy");
+        copy.appendChild(el("strong", "iw-selected-name", line.name || "Saved menu item"));
+        var detail = [line.tier, "Unavailable", line.unit_price !== null && line.unit_price !== undefined ? "Original " + pesoDisplay(line.unit_price) : ""]
+          .filter(Boolean).join(" · ");
+        copy.appendChild(el("span", "iw-selected-detail", detail));
+        var quantity = el("span", "iw-selected-quantity", "× " + (Number(line.quantity) || 1));
+        var remove = el("button", "iw-remove-selected", "");
+        remove.type = "button";
+        remove.setAttribute("aria-label", "Remove unavailable item " + (line.name || "saved menu item"));
+        remove.setAttribute("data-iw-unavailable-remove", String(index));
+        remove.appendChild(el("i", "bi bi-trash", ""));
+        row.appendChild(media); row.appendChild(copy); row.appendChild(quantity); row.appendChild(remove);
+        if (els.selectedItems) els.selectedItems.appendChild(row);
+      });
       if (els.subtotal) els.subtotal.textContent = pesoDisplay(subtotal);
       if (lines.length > 0) setError(null, "iwErrDishes", "");
     }
@@ -663,8 +856,21 @@ function crmCustomerArrangementLabel(value) {
       }
 
       if (step === 1) {
-        if (checkedDishes().length === 0) {
-          setError(null, "iwErrDishes", menuLoaded ? "Select at least one menu item to continue." : "The menu is not available yet. Please try again.");
+        if (!$("iwArrangement").value) {
+          setError("iwArrangement", "iwErrArrangement", "Choose a service arrangement.");
+          bad(arrangementCards[0]);
+        } else {
+          setError("iwArrangement", "iwErrArrangement", "");
+        }
+      }
+
+      if (step === 2) {
+        var menuReady = menuLoaded && !menuLoading && loadedMenuArrangement === menuArrangementFilter();
+        if (!menuReady || revisionUnavailableItems.length > 0 || checkedDishes().length === 0) {
+          var dishMessage = !menuReady ? "The menu is not available yet. Please try again."
+            : revisionUnavailableItems.length > 0 ? "Remove unavailable saved items and choose replacements before continuing."
+              : "Select at least one menu item to continue.";
+          setError(null, "iwErrDishes", dishMessage);
           bad(form.querySelector(".iw-dish-wrap:not([hidden]) .iw-dish-head") || $("iwMenu"));
         } else {
           setError(null, "iwErrDishes", "");
@@ -672,7 +878,7 @@ function crmCustomerArrangementLabel(value) {
 
       }
 
-      if (step === 2) {
+      if (step === 3) {
         var name = $("iwEventName");
         var date = $("iwEventDate");
         var arr = $("iwArrangement");
@@ -680,15 +886,13 @@ function crmCustomerArrangementLabel(value) {
         var delivery = isDelivery();
         var onsite = isOnsiteCatering();
 
-        if (!name.value.trim()) { setError("iwEventName", "iwErrEventName", "Enter a name for your event."); bad(name); }
+        if (onsite && !name.value.trim()) { setError("iwEventName", "iwErrEventName", "Enter a name for your event."); bad(name); }
         else setError("iwEventName", "iwErrEventName", "");
 
-        if (!date.value) { setError("iwEventDate", "iwErrEventDate", "Choose the event date."); bad(date); }
-        else if (date.value < minEventISO()) { setError("iwEventDate", "iwErrEventDate", earliestDateMessage()); bad(date); }
+        var dateLabel = pickup ? "pickup" : delivery ? "delivery" : "event";
+        if (!date.value) { setError("iwEventDate", "iwErrEventDate", "Choose the " + dateLabel + " date."); bad(date); }
+        else if (date.value < minEventISO()) { setError("iwEventDate", "iwErrEventDate", earliestDateMessage(arr.value)); bad(date); }
         else setError("iwEventDate", "iwErrEventDate", "");
-
-        if (!arr.value) { setError("iwArrangement", "iwErrArrangement", "Choose a service arrangement."); bad($("iwArrangementToggle")); }
-        else setError("iwArrangement", "iwErrArrangement", "");
 
         if (delivery) {
           [
@@ -885,11 +1089,13 @@ function crmCustomerArrangementLabel(value) {
       var changed = currentArrangement !== null && arrangement !== currentArrangement;
 
       if ((clearPreviousValues && changed) || (!selected && currentArrangement !== "")) {
+        $("iwEventName").value = "";
         venue.value = "";
         eventTime.value = "";
         pickupTime.value = "";
         $("iwPax").value = "";
         setError("iwVenue", "iwErrVenue", "");
+        setError("iwEventName", "iwErrEventName", "");
         setError("iwEventTime", "iwErrEventTime", "");
         setError("iwPickupTime", "iwErrPickupTime", "");
         setError("iwPickupLocation", "iwErrPickupLocation", "");
@@ -905,6 +1111,15 @@ function crmCustomerArrangementLabel(value) {
       }
       currentArrangement = arrangement;
 
+      var eventName = $("iwEventName");
+      $("iwEventNameField").hidden = !onsite;
+      eventName.disabled = !onsite;
+      eventName.required = onsite;
+      $("iwEventDateLabel").textContent = pickup ? "Pickup date" : delivery ? "Delivery date" : "Event date";
+      $("iwRvEventField").hidden = !onsite;
+      $("iwRvDateLabel").textContent = pickup ? "Pickup Date" : delivery ? "Delivery Date" : "Event Date";
+      var reviewHeading = modal.querySelector(".iw-review-event .iw-review-title");
+      if (reviewHeading) reviewHeading.textContent = onsite ? "Event Information" : "Order Information";
       $("iwArrangementFields").hidden = !selected;
       $("iwPickupSection").hidden = !pickup;
       $("iwDeliverySection").hidden = !delivery;
@@ -946,6 +1161,7 @@ function crmCustomerArrangementLabel(value) {
         setError("iwPickupLocation", "iwErrPickupLocation", "");
         $("iwPickupLocation").setAttribute("aria-describedby", "iwPickupLocationHelp");
       }
+      renderStepper();
       syncTimeLabel();
     }
 
@@ -967,9 +1183,9 @@ function crmCustomerArrangementLabel(value) {
         setup_notes: $("iwSetupNotes").value.trim()
       } : null;
       return {
-        package: checkedPackage(),
+        package: revisionRequest ? String(revisionRequest.record.package || "") : checkedPackage(),
         dishes: checkedDishes(),
-        event_name: $("iwEventName").value.trim(),
+        event_name: isOnsiteCatering() ? $("iwEventName").value.trim() : "",
         event_date: $("iwEventDate").value,
         event_time: isDelivery() ? $("iwDeliveryTime").value : isPickup() ? $("iwPickupTime").value : ($("iwEventTime").disabled ? "" : $("iwEventTime").value),
         venue: isDelivery() ? $("iwDeliveryAddress").value.trim() : isPickup() ? pickupLocation : ($("iwVenue").disabled ? "" : $("iwVenue").value.trim()),
@@ -1058,32 +1274,59 @@ function crmCustomerArrangementLabel(value) {
       }
       $("iwRvMenuSubtotal").textContent = pesoDisplay(menuSubtotal);
       $("iwRvEstimatedTotal").textContent = pesoDisplay(menuSubtotal);
+      var serviceFee = isDelivery() ? 450 : 0;
+      if (isOnsiteCatering()) {
+        var guests = parseInt(d.pax, 10) || 0;
+        [[25, 1000], [50, 1500], [75, 2000], [100, 2500], [150, 3500], [200, 4500]].some(function (bracket) {
+          if (guests > 0 && guests <= bracket[0]) { serviceFee = bracket[1]; return true; }
+          return false;
+        });
+      }
+      $("iwRvServiceFee").textContent = pesoDisplay(serviceFee);
+      $("iwRvServiceFeeRow").hidden = !revisionRequest;
+      $("iwRvServiceFeeRow").classList.toggle("d-none", !revisionRequest);
+      $("iwRvCurrentQuotationRow").hidden = !revisionRequest;
+      $("iwRvCurrentQuotationRow").classList.toggle("d-none", !revisionRequest);
+      $("iwRvRevisedEstimateRow").hidden = !revisionRequest;
+      $("iwRvRevisedEstimateRow").classList.toggle("d-none", !revisionRequest);
+      $("iwRvEstimatedTotal").parentElement.hidden = Boolean(revisionRequest);
+      $("iwRvEstimatedTotal").parentElement.classList.toggle("d-none", Boolean(revisionRequest));
+      if (revisionRequest) {
+        $("iwRvCurrentQuotation").textContent = pesoDisplay(revisionRequest.quotation.total);
+        $("iwRvRevisedEstimate").textContent = pesoDisplay(menuSubtotal + serviceFee);
+      }
+      var pricingNote = $("iwRvEstimatedTotal").closest(".iw-pricing-summary").querySelector("p");
+      if (pricingNote) pricingNote.textContent = revisionRequest
+        ? "The revised amount is an estimate using current menu prices and applicable default service charges. The official quotation remains unchanged until our team reviews your request."
+        : "Final pricing, including any applicable service fees, will be confirmed in your quotation.";
       $("iwRvNotes").textContent = d.notes || "No dietary requests provided.";
     }
 
-    /* --- custom dropdowns (markup is in the HTML; the hidden input holds the value) --- */
-    var dropdowns = Array.prototype.slice.call(modal.querySelectorAll(".iw-dropdown")).map(function (root) {
-      var input = root.querySelector('input[type="hidden"]');
-      return { root: root, input: input, initial: input ? input.value : "" };
-    });
+    /* --- service arrangement selection --- */
+    var arrangementCards = Array.prototype.slice.call(modal.querySelectorAll("[data-iw-arrangement]"));
 
-    function setDropdown(dd, value, announce) {
-      var chosen = null;
-      Array.prototype.slice.call(dd.root.querySelectorAll(".custom-dropdown-item")).forEach(function (item) {
-        var on = item.getAttribute("data-value") === value;
-        item.setAttribute("aria-selected", on ? "true" : "false");
-        if (on) chosen = item;
+    function setArrangement(value, announce) {
+      var input = $("iwArrangement");
+      var selected = arrangementCards.filter(function (card) {
+        return card.getAttribute("data-iw-arrangement") === value;
+      })[0];
+      var nextValue = selected ? value : "";
+      var changed = input.value !== nextValue;
+      input.value = nextValue;
+      arrangementCards.forEach(function (card) {
+        var active = card === selected;
+        card.setAttribute("aria-pressed", active ? "true" : "false");
+        card.classList.toggle("is-selected", active);
       });
-      if (!chosen) return;
-      dd.input.value = value;
-      dd.root.querySelector(".iw-dd-value").textContent = chosen.textContent.trim();
-      // a normal "change" so the error clears and the form is marked as edited
-      if (announce) dd.input.dispatchEvent(new Event("change", { bubbles: true }));
+      updateContinueState();
+      if (announce && changed) input.dispatchEvent(new Event("change", { bubbles: true }));
     }
 
-    function resetDropdowns() {
-      dropdowns.forEach(function (dd) { setDropdown(dd, dd.initial, false); });
-    }
+    arrangementCards.forEach(function (card) {
+      card.addEventListener("click", function () {
+        setArrangement(card.getAttribute("data-iw-arrangement"), true);
+      });
+    });
 
     /* --- shared CRM discard confirmation modal --- */
     var discardPromptChoice = "";
@@ -1118,6 +1361,11 @@ function crmCustomerArrangementLabel(value) {
         var node = li.querySelector(".iw-node");
         node.innerHTML = done ? '<i class="bi bi-check-lg" aria-hidden="true"></i>' : String(n);
 
+        var stepLabel = li.querySelector(".iw-step-label");
+        if (stepLabel && stepLabel.firstChild && stepLabel.firstChild.nodeType === 3) {
+          stepLabel.firstChild.nodeValue = inquiryStepTitle(n, $("iwArrangement").value);
+        }
+
         var hidden = li.querySelector(".visually-hidden");
         if (hidden) hidden.textContent = done ? " (completed)" : current ? " (current step)" : " (upcoming)";
       });
@@ -1126,18 +1374,23 @@ function crmCustomerArrangementLabel(value) {
     function renderFooter() {
       els.back.textContent = state.step === 1 ? "Cancel" : "Back";
       els.next.innerHTML = state.step === TOTAL
-        ? 'Submit Inquiry'
+        ? (revisionRequest ? "Submit Change Request" : "Submit Inquiry")
         : 'Continue <i class="bi bi-arrow-right" aria-hidden="true"></i>';
-      if (els.footerEstimate) els.footerEstimate.hidden = state.step !== 1;
+      if (els.footerEstimate) els.footerEstimate.hidden = state.step !== 2;
+      updateContinueState();
+    }
+
+    function updateContinueState() {
+      els.next.disabled = state.busy || (state.step === 1 && !$("iwArrangement").value);
     }
 
     function goTo(n, moveFocus) {
       state.step = Math.max(1, Math.min(TOTAL, n));
-      modal.classList.toggle("iw-show-menu-step", state.step === 1);
+      modal.classList.toggle("iw-show-menu-step", state.step === 2);
       els.panels.forEach(function (p) {
         p.hidden = Number(p.getAttribute("data-iw-step")) !== state.step;
       });
-      els.title.textContent = TITLES[state.step - 1];
+      els.title.textContent = inquiryStepTitle(state.step, $("iwArrangement").value);
       if (state.step === TOTAL) fillReview();
       renderStepper();
       renderFooter();
@@ -1148,7 +1401,15 @@ function crmCustomerArrangementLabel(value) {
     /* --- open / close / reset --- */
     function resetForm() {
       form.reset();
-      resetDropdowns(); // form.reset() does not touch a hidden input's current value
+      revisionUnavailableItems = [];
+      menuLoadSequence++;
+      menuLoading = false;
+      menuLoaded = false;
+      loadedMenuArrangement = "";
+      revisionRequest = null;
+      revisionBaseline = "";
+      $("iwEyebrow").textContent = "New Catering Inquiry";
+      setArrangement("", false);
       syncArrangementFields(false);
       state.dirty = false;
       state.busy = false;
@@ -1174,21 +1435,139 @@ function crmCustomerArrangementLabel(value) {
       goTo(1, false);
     }
 
-    function open() {
+    function revisionFingerprint() {
+      var data = collect();
+      var lines = selectedMenuLines().map(function (line) {
+        return [String(line.input.getAttribute("data-id") || ""), line.tierName || "", line.quantity];
+      }).sort(function (a, b) { return a.join("|").localeCompare(b.join("|")); });
+      var unavailable = revisionUnavailableItems.map(function (line) {
+        return [line.id, line.name, line.tier, line.quantity, line.unit_price];
+      }).sort(function (a, b) { return a.join("|").localeCompare(b.join("|")); });
+      return JSON.stringify({ data: data, lines: lines, unavailable: unavailable });
+    }
+
+    function revisionSelection(record) {
+      var selection = {};
+      function addLine(saved) {
+        var id = String(saved.menu_item_id || saved.id || "");
+        if (!id) throw new Error("The saved menu item IDs could not be read. Please refresh your inquiries and try again.");
+        var line = {
+          id: id,
+          name: String(saved.name || "Saved menu item"),
+          tier: String(saved.tier || ""),
+          tier_id: saved.tier_id === undefined || saved.tier_id === null ? null : String(saved.tier_id),
+          quantity: Math.max(1, Number(saved.quantity || saved.qty_n) || 1),
+          unit_price: saved.unit_price === undefined || saved.unit_price === null || saved.unit_price === "" ? null : Number(saved.unit_price),
+          original: String(saved.original || "")
+        };
+        if (!selection[id]) selection[id] = { tiers: {}, checked: false, quantity: 1, price: null, lines: [] };
+        selection[id].lines.push(line);
+        if (line.tier) selection[id].tiers[line.tier] = line.quantity;
+        else {
+          selection[id].checked = true;
+          selection[id].quantity = line.quantity;
+          if (line.unit_price !== null) selection[id].price = line.unit_price;
+        }
+      }
+
+      var structured = Array.isArray(record.saved_menu_items) ? record.saved_menu_items : [];
+      if (structured.length) {
+        structured.forEach(addLine);
+      } else {
+        // Compatibility for older records created before inquiry_items stored structured snapshots.
+        var ids = record.menu_item_ids || [];
+        if (typeof ids === "string") { try { ids = JSON.parse(ids); } catch (_) { ids = []; } }
+        var dishes = record.dishes || [];
+        if (typeof dishes === "string") {
+          try { dishes = JSON.parse(dishes); }
+          catch (_) { dishes = dishes.split(/\s*,\s*(?!\d{3}\b)/).filter(Boolean); }
+        }
+        if (!Array.isArray(dishes)) dishes = [];
+        var enriched = Array.isArray(record.menu_items) ? record.menu_items : [];
+        dishes.forEach(function (dish, index) {
+          var item = enriched[index] || {};
+          var label = typeof dish === "string" ? dish : String(dish && (dish.name || dish.item_name) || "");
+          var id = (Array.isArray(ids) && ids[index]) || item.menu_item_id || item.id || "";
+          var name = String(item.name || item.item_name || "");
+          var suffix = name && label.indexOf(name) === 0 ? label.slice(name.length).trim() : label;
+          var savedLine = /^(?:-\s*)?(.*?)\s*\(([^()]*)\)(?:\s+x(\d+))?\s*$/.exec(suffix);
+          var tier = savedLine ? String(savedLine[1] || "").trim() : String(item.tier || item.tier_name || "");
+          var unitPrice = savedLine ? Number(String(savedLine[2]).replace(/[^\d.]/g, "")) : Number(String(item.price || "").replace(/[^\d.]/g, ""));
+          var quantity = savedLine && savedLine[3] ? Number(savedLine[3]) : Number(item.qty_n || item.quantity) || 1;
+          addLine({
+            menu_item_id: id, name: name || label, tier: tier, quantity: quantity,
+            unit_price: Number.isFinite(unitPrice) ? unitPrice : null, original: label
+          });
+        });
+      }
+      if (!Object.keys(selection).length) throw new Error("This inquiry has no saved menu selections to restore.");
+      return { __revision: true, items: selection };
+    }
+
+    function populateRevision(record) {
+      var arrangement = /pick/i.test(String(record.arrangement || "")) ? "Customer Pickup"
+        : /deliver/i.test(String(record.arrangement || "")) ? "Delivery" : "Buffet with setup";
+      setArrangement(arrangement, false);
+      syncArrangementFields(false);
+
+      var details = record.arrangement_details && typeof record.arrangement_details === "object" ? record.arrangement_details : {};
+      $("iwEventName").value = record.event_name || "";
+      $("iwEventDate").value = String(record.event_date || "").slice(0, 10);
+      $("iwVenue").value = record.event_location || record.venue || "";
+      $("iwEventTime").value = record.event_time || "";
+      $("iwPickupTime").value = record.event_time || "";
+      $("iwDeliveryTime").value = record.event_time || "";
+      $("iwPickupNotes").value = details.pickup_notes || "";
+      $("iwDeliveryBarangay").value = details.barangay || "";
+      $("iwDeliveryCity").value = details.city || "";
+      $("iwDeliveryProvince").value = details.province || "";
+      $("iwDeliveryLandmark").value = details.landmark || "";
+      $("iwDeliveryInstructions").value = details.instructions || "";
+      $("iwOnsiteBarangay").value = details.barangay || "";
+      $("iwOnsiteCity").value = details.city || "";
+      $("iwOnsiteProvince").value = details.province || "";
+      $("iwOnsiteLandmark").value = details.landmark || "";
+      $("iwSetupNotes").value = details.setup_notes || "";
+      $("iwPax").value = record.expected_guests || record.pax || "";
+      els.notes.value = record.customer_notes || record.notes || "";
+      updateNotesCount();
+
+      var selection = revisionSelection(record);
+
+      return loadMenu(true, arrangement, selection).then(function (loaded) {
+        if (!loaded) throw new Error("The menu could not be loaded. Please try again before submitting your change request.");
+        updateCount();
+        updateNotesCount();
+        state.dirty = false;
+        revisionBaseline = revisionFingerprint();
+        goTo(1, false);
+      });
+    }
+
+    function open(revision) {
       if (state.opening) return;
       state.opening = true;
       loadBookingRules().then(function () {
         var bs = bsModal();
         if (!bs) return;
         resetForm();
+        if (revision && revision.record && revision.quotation) {
+          revisionRequest = revision;
+          $("iwEyebrow").textContent = "REVISE INQUIRY";
+          return loadPickupLocation().then(function () { return populateRevision(revision.record); }).then(function () { bs.show(); });
+        }
         loadPickupLocation();
-        loadMenu(false);
         bs.show();
       }).catch(function (error) {
-        console.error("Inquiry booking rules failed:", error);
-        if (window.crmToast) window.crmToast(error.message || "Unable to load booking date rules. Please try again.", "error");
+        console.error("Inquiry form initialization failed:", error);
+        if (window.crmToast) window.crmToast(error.message || "Unable to open the inquiry form. Please try again.", "error");
+        else window.alert(error.message || "Unable to open the inquiry form. Please try again.");
       }).finally(function () { state.opening = false; });
     }
+
+    window.crmOpenInquiryRevision = function (record, quotation) {
+      open({ record: record, quotation: quotation });
+    };
 
     function requestClose() {
       if (state.busy) return;
@@ -1207,7 +1586,7 @@ function crmCustomerArrangementLabel(value) {
     /* --- submit --- */
     function setBusy(on) {
       state.busy = on;
-      els.next.disabled = on;
+      updateContinueState();
       els.back.disabled = on;
       els.close.disabled = on;
       if (on) els.next.textContent = "Submitting...";
@@ -1216,25 +1595,117 @@ function crmCustomerArrangementLabel(value) {
 
     function finish(data, message) {
       state.dirty = false;
-      setBusy(false);
       var bs = bsModal();
+      var detail = Object.assign({}, data, { message: message });
+      if (revisionRequest) {
+        detail.revisionSubmitted = true;
+        detail.inquiry_id = revisionRequest.record.lead_id || revisionRequest.record.id;
+        detail.inquiry_ref = revisionRequest.record.inquiry_ref || revisionRequest.record.inquiry_reference || revisionRequest.record.reference || "";
+        if (window.crmToast) window.crmToast("Your requested changes have been sent to our team for review.", "success", {
+          title: "Change Request Submitted Successfully",
+          duration: 6000
+        });
+        var notified = false;
+        var afterClose = function () {
+          if (notified) return;
+          notified = true;
+          modal.removeEventListener("hidden.bs.modal", afterClose);
+          document.dispatchEvent(new CustomEvent("crm:inquiry-submitted", { detail: detail }));
+        };
+        modal.addEventListener("hidden.bs.modal", afterClose, { once: true });
+        if (bs && modal.classList.contains("show")) {
+          bs.hide();
+          // Bootstrap normally completes this transition and removes its backdrop. Repair the
+          // page state if another modal transition prevented the hidden event from firing.
+          window.setTimeout(function () {
+            if (notified) return;
+            modal.classList.remove("show");
+            modal.style.display = "none";
+            modal.setAttribute("aria-hidden", "true");
+            modal.removeAttribute("aria-modal");
+            modal.inert = false;
+            if (!document.querySelector(".modal.show")) {
+              document.body.classList.remove("modal-open");
+              document.body.style.removeProperty("overflow");
+              document.body.style.removeProperty("padding-right");
+              document.querySelectorAll(".modal-backdrop").forEach(function (backdrop) { backdrop.remove(); });
+              var trigger = document.querySelector("[data-iw-open]");
+              if (trigger) trigger.focus({ preventScroll: true });
+            }
+            if (bs) { bs.dispose(); state.bs = null; }
+            afterClose();
+          }, 800);
+        } else {
+          modal.classList.remove("show");
+          modal.style.display = "none";
+          modal.setAttribute("aria-hidden", "true");
+          modal.removeAttribute("aria-modal");
+          modal.inert = false;
+          if (!document.querySelector(".modal.show")) {
+            document.body.classList.remove("modal-open");
+            document.body.style.removeProperty("overflow");
+            document.body.style.removeProperty("padding-right");
+            document.querySelectorAll(".modal-backdrop").forEach(function (backdrop) { backdrop.remove(); });
+            var trigger = document.querySelector("[data-iw-open]");
+            if (trigger) trigger.focus({ preventScroll: true });
+          }
+          afterClose();
+        }
+        return;
+      }
+      setBusy(false);
       if (bs) bs.hide();
-      document.dispatchEvent(new CustomEvent("crm:inquiry-submitted", { detail: Object.assign({}, data, { message: message }) }));
+      document.dispatchEvent(new CustomEvent("crm:inquiry-submitted", { detail: detail }));
     }
 
     function showSubmitError(message) {
       els.submitError.textContent = message;
       els.submitError.hidden = false;
       setBusy(false);
+      if (revisionRequest && window.crmToast) window.crmToast(message || "Unable to submit your change request. Please try again.", "error");
     }
 
-    function submit() {
+    function submit(confirmedRevision) {
       if (state.busy) return;
       if (!validate(1)) { goTo(1); return; }
       if (!validate(2)) { goTo(2, false); return; }
+      if (!validate(3)) { goTo(3, false); return; }
 
       var data = collect();
       els.submitError.hidden = true;
+      els.submitError.textContent = "";
+      if (revisionRequest && revisionFingerprint() === revisionBaseline) {
+        showSubmitError("No changes were made to this inquiry.");
+        return;
+      }
+      if (revisionRequest && !confirmedRevision) {
+        if (typeof window.crmConfirm !== "function") {
+          showSubmitError("The confirmation dialog is unavailable. Please refresh and try again.");
+          return;
+        }
+        var inquiryScrollTop = modal.scrollTop;
+        var returnFocus = document.activeElement;
+        var inquiryInstance = bsModal();
+        if (inquiryInstance && inquiryInstance._focustrap) inquiryInstance._focustrap.deactivate();
+        modal.inert = true;
+        window.crmConfirm({
+          title: "Submit Change Request?",
+          message: "Your requested changes will be sent to our team for review. A revised quotation will be provided once your request has been reviewed.",
+          cancelText: "Cancel",
+          confirmText: "Submit Change Request",
+          layeredBackdrop: true
+        }).then(function (ok) {
+          modal.inert = false;
+          modal.scrollTop = inquiryScrollTop;
+          if (document.body.contains(modal) && modal.classList.contains("show")) {
+            document.body.classList.add("modal-open");
+            if (inquiryInstance && inquiryInstance._focustrap) inquiryInstance._focustrap.activate();
+          }
+          if (ok) submit(true);
+          else if (returnFocus && typeof returnFocus.focus === "function") returnFocus.focus({ preventScroll: true });
+        });
+        return;
+      }
       setBusy(true);
 
       fetch(IW_API + "?action=list", {
@@ -1255,7 +1726,7 @@ function crmCustomerArrangementLabel(value) {
           body.delete("dishes");
           dishes.forEach(function (name) { body.append("dishes[]", name); });
           body.set("csrf_token", csrf);
-          body.set("package", checkedPackage());
+          body.set("package", data.package);
           body.set("event_time", data.event_time);
           body.set("event_location", data.venue);
           // one id per line, in the same order (the same dish appears once for each size ordered)
@@ -1263,7 +1734,12 @@ function crmCustomerArrangementLabel(value) {
             body.append("menu_item_ids[]", line.input.getAttribute("data-id") || "");
           });
 
-          return fetch(IW_API + "?action=create", {
+          var action = revisionRequest ? "revision_submit" : "create";
+          if (revisionRequest) {
+            body.set("revision_quotation_id", String(revisionRequest.quotation.quotation_id));
+            body.set("inquiry_id", String(revisionRequest.record.lead_id || revisionRequest.record.id));
+          }
+          return fetch(IW_API + "?action=" + action, {
             method: "POST",
             credentials: "same-origin",
             headers: { Accept: "application/json", "X-CSRF-Token": csrf },
@@ -1275,7 +1751,10 @@ function crmCustomerArrangementLabel(value) {
           if (!res.ok || !res.json || !res.json.success) {
             throw new Error((res.json && res.json.message) || "Unable to submit your inquiry.");
           }
-          finish(data, res.json.message || "Inquiry submitted. We will be in touch soon.");
+          if (revisionRequest && (res.json.revision_pending !== true || !res.json.inquiry_ref)) {
+            throw new Error("We could not verify that your change request was saved. Please refresh your inquiries and try again.");
+          }
+          finish(data, res.json.message || (revisionRequest ? "Your change request was submitted." : "Inquiry submitted. We will be in touch soon."));
         })
         .catch(function (error) {
           console.error("Inquiry submit failed:", error);
@@ -1312,8 +1791,15 @@ function crmCustomerArrangementLabel(value) {
       if (choice === "keep" || choice === "discard") return;
       if (state.dirty && !state.busy) bsModal().show();
     });
-    // custom dropdown: choose an option
+    // delegated menu and dish-card interactions
     modal.addEventListener("click", function (e) {
+      var unavailableRemove = e.target.closest ? e.target.closest("[data-iw-unavailable-remove]") : null;
+      if (unavailableRemove) {
+        revisionUnavailableItems.splice(Number(unavailableRemove.getAttribute("data-iw-unavailable-remove")), 1);
+        state.dirty = true;
+        updateCount();
+        return;
+      }
       var category = e.target.closest ? e.target.closest("[data-iw-category]") : null;
       if (category) {
         activeMenuCategory = category.getAttribute("data-iw-category") || "All Menu";
@@ -1330,40 +1816,23 @@ function crmCustomerArrangementLabel(value) {
         if (opening) showDish(card);
         return;
       }
-      var pick = e.target.closest ? e.target.closest("[data-iw-pick]") : null;
-      if (pick) {
-        var box = $(pick.getAttribute("data-iw-pick"));
-        if (box) {
-          box.checked = !box.checked;
-          state.dirty = true;
-          updateCount();
-        }
-        return;
-      }
       var remove = e.target.closest ? e.target.closest("[data-iw-remove]") : null;
       if (remove) {
         var input = $(remove.getAttribute("data-iw-remove"));
         if (input) {
           var size = Number(remove.getAttribute("data-iw-size"));
-          if (size >= 0) input.closest(".iw-dish-wrap").querySelectorAll(".iw-tier-opt .iw-qty-val")[size].value = "0";
-          else input.checked = false;
+          var wrap = input.closest(".iw-dish-wrap");
+          if (size >= 0) wrap.querySelectorAll(".iw-tier-opt .iw-qty-val")[size].value = "0";
+          else {
+            var quantity = wrap.querySelector(".iw-quantity-control .iw-qty-val");
+            if (quantity) quantity.value = "0";
+            else input.checked = false;
+          }
         }
         state.dirty = true;
         updateCount();
         return;
       }
-      var item = e.target.closest ? e.target.closest(".iw-dropdown .custom-dropdown-item") : null;
-      if (!item) return;
-      var dd = dropdowns.filter(function (d) { return d.root.contains(item); })[0];
-      if (dd) setDropdown(dd, item.getAttribute("data-value"), true);
-    });
-
-    // keep the opened list inside the scrolling form body
-    modal.addEventListener("shown.bs.dropdown", function (e) {
-      var menu = e.target.parentNode && e.target.parentNode.querySelector(".dropdown-menu");
-      if (!menu) return;
-      var m = menu.getBoundingClientRect(), b = els.body.getBoundingClientRect();
-      if (m.bottom > b.bottom) els.body.scrollTop += (m.bottom - b.bottom) + 8;
     });
     form.addEventListener("submit", function (e) { e.preventDefault(); });
 
@@ -1381,6 +1850,7 @@ function crmCustomerArrangementLabel(value) {
 
     $("iwArrangement").addEventListener("change", function () {
       syncArrangementFields(true);
+      loadMenu(true, menuArrangementFilter());
       var sec = [$("iwPickupSection"), $("iwDeliverySection"), $("iwOnsiteSection")]
         .filter(function (s) { return s && !s.hidden; })[0];
       if (sec) {
@@ -1460,12 +1930,6 @@ function crmCustomerArrangementLabel(value) {
       var trigger = document.querySelector("[data-iw-open]");
       if (trigger) trigger.focus();
     });
-
-    // Load and draw the menu in the background, before anyone clicks "+ Add Inquiry".
-    // Otherwise the list is fetched and drawn WHILE the window is fading in, which is the small lag on the first click.
-    modal.__iwWarm = function () { loadMenu(false); };
-    if (window.requestIdleCallback) window.requestIdleCallback(modal.__iwWarm, { timeout: 1500 });
-    else window.setTimeout(modal.__iwWarm, 400);
 
     // keep a handle so the open event can find the ready wizard
     modal.__iwOpen = open;
@@ -2094,24 +2558,28 @@ function crmCustomerArrangementLabel(value) {
       var menuCount = page.querySelector("#cbMenuCount");
       var items = Array.isArray(record.items) ? record.items : (Array.isArray(record.menu_items) ? record.menu_items : []);
       if (menuList) menuList.replaceChildren();
-      if (menuCount) menuCount.textContent = items.length ? "(" + items.length + (items.length === 1 ? " item)" : " items)") : "";
+      if (menuCount) menuCount.textContent = items.length ? items.length + " Item" + (items.length === 1 ? "" : "s") + " Ordered" : "";
       if (menuCard) menuCard.hidden = !items.length;
       items.forEach(function (item) {
-        var row = document.createElement("li");
-        row.className = "cb-menu-item";
-        var copy = document.createElement("div");
-        copy.className = "cb-menu-item-copy";
-        var name = document.createElement("strong");
-        name.textContent = asText(first(item, ["name", "item_name", "item_name_snapshot"])) || "Menu item";
-        var serving = asText(first(item, ["serving_option", "serving_size", "serving_option_snapshot"]));
+        var row = document.createElement("tr");
+        var categoryCell = document.createElement("td");
+        var category = asText(first(item, ["category", "food_category"]));
+        if (category) categoryCell.appendChild(make("span", "av-d-cat", category));
+        else categoryCell.textContent = "—";
+        row.appendChild(categoryCell);
+
+        var nameCell = make("td", "av-d-item", asText(first(item, ["name", "item_name", "item_name_snapshot"])) || "Menu item");
+        row.appendChild(nameCell);
+
+        var servingCell = make("td", "av-d-qty");
         var quantity = amount(first(item, ["quantity", "qty"]));
-        var details = document.createElement("span");
-        details.textContent = [serving, quantity ? "Quantity " + quantity.toLocaleString("en-PH", { maximumFractionDigits: 3 }) : ""].filter(Boolean).join(" · ");
-        copy.append(name, details);
-        var lineTotal = document.createElement("strong");
-        lineTotal.className = "cb-menu-item-total";
-        lineTotal.textContent = money(first(item, ["subtotal", "line_total", "amount"]));
-        row.append(copy, lineTotal);
+        var serving = crmDeduplicateServingText(first(item, ["serving_option", "serving_size", "serving_option_snapshot"]));
+        servingCell.textContent = ["× " + quantity.toLocaleString("en-PH", { maximumFractionDigits: 3 }), serving].filter(Boolean).join(" · ");
+        row.appendChild(servingCell);
+
+        var priceCell = make("td", "av-d-details av-d-price");
+        priceCell.textContent = money(first(item, ["unit_price"])) + " each · " + money(first(item, ["subtotal", "line_total", "amount"])) + " total";
+        row.appendChild(priceCell);
         menuList.appendChild(row);
       });
     }
@@ -2712,7 +3180,7 @@ function crmCustomerArrangementLabel(value) {
 (function () {
   "use strict";
 
-  /* My Inquiries order: declined / cancelled ones last, the rest keep the server order. */
+  /* My Inquiries order: cancelled ones last, the rest keep the server order. */
   function listText(record, keys) {
     for (var i = 0; i < keys.length; i++) {
       var v = record && record[keys[i]];
@@ -2720,7 +3188,7 @@ function crmCustomerArrangementLabel(value) {
     }
     return "";
   }
-  /* Phase of an inquiry: 0 = upcoming event, 1 = event date has passed, 2 = declined / cancelled.
+  /* Phase of an inquiry: 0 = upcoming event, 1 = event date has passed, 2 = cancelled.
      (Stage "Completed" on an inquiry only means the deposit was paid and the booking exists, so it is NOT "finished".) */
   function inquiryDay(r) { var m = /^(\d{4}-\d{2}-\d{2})/.exec(listText(r, ["event_date", "date"])); return m ? m[1] : ""; }
   function inquiryPhase(r) {
@@ -2731,7 +3199,7 @@ function crmCustomerArrangementLabel(value) {
   }
   function inquiryPhaseLabels(r) {
     if (r && r.booking) return ["Booking linked", "Booking linked", "Cancelled"];
-    return ["Upcoming", "Date passed", /cancel/i.test(listText(r, ["status", "inquiry_status", "stage"])) && !/declin/i.test(listText(r, ["status", "inquiry_status", "stage"])) ? "Cancelled" : "Declined"];
+    return ["Upcoming", "Date passed", "Cancelled"];
   }
   /* Order of My Inquiries (strict, whatever the event date):
        0 New Inquiry
@@ -2741,9 +3209,9 @@ function crmCustomerArrangementLabel(value) {
        3 other upcoming inquiries (Submitted, Quotation Accepted, ...), earliest event first
        4 date passed (most recent first)
        5 Converted to Booking, earliest event first
-       6 declined / cancelled */
+       6 cancelled */
   function inquiryGroup(r) {
-    if (inquiryPhase(r) === 2) return 6;                                   // declined / cancelled always last
+    if (inquiryPhase(r) === 2) return 6;                                   // cancelled inquiries always last
     if (r && r.booking) return 5;                                          // "Converted to Booking" comes after every active inquiry
     var s = listText(r, ["stage", "status", "inquiry_status"]).toLowerCase();
     if (/new inquiry/.test(s)) return 0;
@@ -2755,7 +3223,7 @@ function crmCustomerArrangementLabel(value) {
     return rows.map(function (r, i) { return { r: r, i: i, k: inquiryGroup(r), d: inquiryDay(r) || "9999-99-99" }; }).sort(function (a, b) {
       if (a.k !== b.k) return a.k - b.k;
       if (a.k <= 2) return a.i - b.i;                                       // first three groups: server order
-      if (a.d !== b.d) return a.k === 4 ? (a.d < b.d ? 1 : -1) : (a.d < b.d ? -1 : 1);   // date passed: most recent first; others: earliest first (converted + declined too)
+      if (a.d !== b.d) return a.k === 4 ? (a.d < b.d ? 1 : -1) : (a.d < b.d ? -1 : 1);   // date passed: most recent first; others: earliest first (converted + cancelled too)
       return a.i - b.i;
     }).map(function (x) { return x.r; });
   }
@@ -2838,9 +3306,9 @@ function crmCustomerArrangementLabel(value) {
     page.setAttribute("data-ci-ready", "1");
     page.setAttribute("data-ci-view", "list");
     var inquiries = [];
-    var csrfToken = "";   // sent with Accept / Decline of a quotation
+    var csrfToken = "";   // sent with Accept / Cancel of a quotation
     var keepIndex = -1;    // after answering a quotation, reload the list but stay on the same inquiry + Quotation tab
-    var keepKey = "";      // ...found again by its id / reference, because the list is re-sorted (a cancelled or declined inquiry moves to the bottom)
+    var keepKey = "";      // ...found again by its id / reference, because the list is re-sorted (a cancelled inquiry moves to the bottom)
     function inquiryKey(record) {
       var id = firstValue(record, ["lead_id", "inquiry_id", "id"]);
       if (id !== undefined && id !== null && String(id) !== "") return "id:" + String(id);
@@ -2989,7 +3457,7 @@ function crmCustomerArrangementLabel(value) {
           var td = make("td", c.cls);
           var v = it[c.key];
           if (c.key === "category" && v) td.appendChild(make("span", "av-d-cat", v));
-          else td.textContent = v || "\u2014";
+          else td.textContent = c.key === "qty" ? crmDeduplicateServingText(v || "") || "\u2014" : (v || "\u2014");
           tr.appendChild(td);
         });
         tbody.appendChild(tr);
@@ -3006,17 +3474,19 @@ function crmCustomerArrangementLabel(value) {
       empty(detailsContent);
       var arrangement = crmCustomerArrangementLabel(asText(firstValue(record, ["arrangement", "service_arrangement"])));
       var hasPax = /buffet|set-?up|on-?site/i.test(arrangement);
-      if (/declin/i.test(asText(firstValue(record, ["status", "stage"])))) {
+      if (/declin|cancel/i.test(asText(firstValue(record, ["status", "stage"])))) {
         var why = asText(record.decline_reason);
-        detailsContent.appendChild(make("div", "ci-note ci-note-negative mb-3", "This inquiry was declined" + (why ? ": " + why : ".") + " You are welcome to send a new inquiry anytime."));
+        detailsContent.appendChild(make("div", "ci-note ci-note-negative mb-3", "This inquiry was cancelled" + (why ? ": " + why : ".") + " You are welcome to send a new inquiry anytime."));
       }
 
       /* A. Event Information (same look as the staff "View Details": av-d-* classes) */
-      var info = avCard("A", "Event Information");
+      var info = avCard("A", hasPax ? "Event Information" : "Order Information");
       var grid = make("div", "av-d-grid av-d-grid-3");
-      grid.appendChild(avField("Event Name", firstValue(record, ["event_name", "title"]), "is-lg"));
-      grid.appendChild(avField("Event Date", fmtDay(firstValue(record, ["event_date", "date"]))));
-      grid.appendChild(avField("Catering Arrangement", arrangement));
+      var inquiryRef = asText(firstValue(record, ["inquiry_ref", "reference", "inquiry_reference"]));
+      if (inquiryRef) grid.appendChild(avField("Inquiry Reference", inquiryRef));
+      if (hasPax) grid.appendChild(avField("Event Name", firstValue(record, ["event_name", "title"]), "is-lg"));
+      grid.appendChild(avField(/pick/i.test(arrangement) ? "Pickup Date" : /deliver/i.test(arrangement) ? "Delivery Date" : "Event Date", fmtDay(firstValue(record, ["event_date", "date"]))));
+      grid.appendChild(avField("Service Arrangement", arrangement));
       if (record.event_time_display || record.event_time) {
         grid.appendChild(avField(asText(record.event_time_label) || "Event Time", asText(record.event_time_display) || asText(record.event_time)));
       }
@@ -3032,7 +3502,7 @@ function crmCustomerArrangementLabel(value) {
       notes.appendChild(make("div", "av-d-note", asText(firstValue(record, ["special_requests", "notes", "customer_notes"])) || "\u2014"));
       split.appendChild(notes);
       info.appendChild(split);
-      var pair = make("div", "ci-info-pair");   // Event Information + Delivery Address side by side (like My Bookings)
+      var pair = make("div", "ci-info-pair");   // Arrangement information + address side by side (like My Bookings)
       pair.appendChild(info);
       detailsContent.appendChild(pair);
 
@@ -3117,41 +3587,6 @@ function crmCustomerArrangementLabel(value) {
         d.el.querySelector("[data-ok]").textContent = opts.confirmText;
         var answer = null;
         d.el.querySelector("[data-ok]").addEventListener("click", function () { answer = d.el.querySelector("#ciReason").value.trim(); d.inst.hide(); });
-        d.el.querySelector("[data-no]").addEventListener("click", function () { d.inst.hide(); });
-        d.el.addEventListener("hidden.bs.modal", function () { resolve(answer); });
-      });
-    }
-
-    // like reasonDialog, but the customer must describe the change; resolves with the text or null when cancelled
-    function changeDialog(opts) {
-      return new Promise(function (resolve) {
-        if (!window.bootstrap || !window.bootstrap.Modal) {
-          var typed = window.prompt(opts.message, "");
-          resolve(typed && typed.trim() ? typed.trim() : null);
-          return;
-        }
-        var d = openDialog(
-          '<h5 class="modal-title mb-2" data-t></h5><p class="modal-delete-text mb-3" data-m></p>' +
-          '<label class="modal-input-label" for="ciChangeText">What would you like to change?</label>' +
-          '<textarea id="ciChangeText" class="modal-input-field" rows="4" maxlength="1000" ' +
-          'placeholder="e.g. Reduce the guests to 40, replace the pasta with a chicken dish, move the date..."></textarea>' +
-          '<p class="text-danger small mt-2 mb-0" data-err hidden>Please describe the change you need.</p>' +
-          '<div class="d-flex justify-content-end gap-2 mt-3"><button type="button" class="btn modal-btn-white px-3" data-no>Cancel</button>' +
-          '<button type="button" class="btn modal-btn-save px-3" data-ok></button></div>'
-        );
-        d.el.querySelector("[data-t]").textContent = opts.title;
-        d.el.querySelector("[data-m]").textContent = opts.message;
-        d.el.querySelector("[data-ok]").textContent = opts.confirmText;
-        var field = d.el.querySelector("#ciChangeText");
-        var err = d.el.querySelector("[data-err]");
-        var answer = null;
-        field.addEventListener("input", function () { err.hidden = true; });
-        d.el.querySelector("[data-ok]").addEventListener("click", function () {
-          var text = field.value.trim();
-          if (!text) { err.hidden = false; field.focus(); return; }
-          answer = text;
-          d.inst.hide();
-        });
         d.el.querySelector("[data-no]").addEventListener("click", function () { d.inst.hide(); });
         d.el.addEventListener("hidden.bs.modal", function () { resolve(answer); });
       });
@@ -3256,11 +3691,13 @@ function crmCustomerArrangementLabel(value) {
         return;
       }
       var status = asText(quotation.status);
+      var revisionPending = quotation.revision_pending === true;
+      var statusLabel = status === "Declined" ? (revisionPending ? "Changes requested" : "Cancelled") : status;
       var expired = quotation.is_expired === true;
       var callout = make("div", "ci-callout");
       callout.appendChild(make("span", "ci-callout-icon", "₱"));
       var intro = make("div", "");
-      var heading = (asText(firstValue(quotation, ["title"])) || "Quotation") + (status ? " · " + (expired ? "Expired" : status) : "");
+      var heading = (asText(firstValue(quotation, ["title"])) || "Quotation") + (status ? " · " + (expired ? "Expired" : statusLabel) : "");
       intro.appendChild(make("h4", "", heading));
       var line = [quotation.validity ? "Valid until " + quotation.validity : ""].filter(Boolean).join(" · ");
       if (line) intro.appendChild(make("p", "", line));
@@ -3325,32 +3762,20 @@ function crmCustomerArrangementLabel(value) {
         showToast((json && json.message) || "Done.");
         loadInquiries();
       };
-      /* "Request changes": the customer changed her mind. Allowed while the quotation is Sent, or Accepted but not yet paid. */
+      /* Open the existing inquiry form to edit the request for this quotation. */
       var addChangeButton = function () {
         var change = make("button", "ci-btn-outline", "Request changes");
         change.type = "button";
         change.addEventListener("click", function () {
-          changeDialog({
-            title: "Request changes to this quotation?",
-            message: status === "Accepted"
-              ? "You already accepted this quotation. Sending a change request cancels that acceptance, and the catering team will send you a revised quotation. Nothing has been charged yet."
-              : "Tell us what you would like to adjust and the catering team will send you a revised quotation.",
-            confirmText: "Send change request"
-          }).then(function (text) {
-            if (text === null) return;
-            change.disabled = true;
-            respondToQuotation(quotation, "change", text).then(finishResponse).catch(function (error) {
-              change.disabled = false;
-              showToast(error.message || "Could not send your change request.", 4500, "error");
-            });
-          });
+          if (typeof window.crmOpenInquiryRevision === "function") window.crmOpenInquiryRevision(record, quotation);
+          else showToast("The inquiry form could not be opened. Please refresh and try again.", 4500, "error");
         });
         actions.appendChild(change);
       };
-      if (status === "Sent" && !expired && quotation.quotation_id) {
+      if (!revisionPending && status === "Sent" && !expired && quotation.quotation_id) {
         var accept = make("button", "ci-btn-primary", "Accept quotation");
         accept.type = "button";
-        var decline = make("button", "ci-btn-outline ci-btn-decline", "Decline");
+        var decline = make("button", "ci-btn-outline ci-btn-decline", "Cancel quotation");
         decline.type = "button";
         var busy = function (on) { accept.disabled = on; decline.disabled = on; };
         var finish = finishResponse;
@@ -3370,22 +3795,22 @@ function crmCustomerArrangementLabel(value) {
         });
         decline.addEventListener("click", function () {
           reasonDialog({
-            title: "Decline this quotation?",
-            message: "Let us know why so we can send you a better quotation.",
-            confirmText: "Decline quotation"
+            title: "Cancel this quotation?",
+            message: "Let us know why you decided not to proceed. This will close the inquiry.",
+            confirmText: "Cancel quotation"
           }).then(function (reason) {
             if (reason === null) return;
             busy(true);
-            respondToQuotation(quotation, "decline", reason).then(finish).catch(function (error) { busy(false); showToast(error.message || "Could not decline the quotation.", 4500, "error"); });
+            respondToQuotation(quotation, "decline", reason).then(finish).catch(function (error) { busy(false); showToast(error.message || "Could not cancel the quotation.", 4500, "error"); });
           });
         });
         actions.appendChild(accept);
         actions.appendChild(decline);
         addChangeButton();
-      } else if (status === "Sent" && expired && quotation.quotation_id) {
+      } else if (!revisionPending && status === "Sent" && expired && quotation.quotation_id) {
         addChangeButton();   // expired: she can still ask for a revised quotation
       }
-      if (status === "Accepted" && !paid && quotation.quotation_id) {
+      if (!revisionPending && status === "Accepted" && !paid && quotation.quotation_id) {
         var pay = make("button", "ci-btn-primary", "Pay deposit " + peso(quotation.deposit_amount));
         pay.type = "button";
         pay.addEventListener("click", function () {
@@ -3398,13 +3823,14 @@ function crmCustomerArrangementLabel(value) {
         actions.appendChild(pay);
         addChangeButton();   // changed her mind after accepting, before paying
       }
-      quotePanel.appendChild(actions);
+      if (!revisionPending) quotePanel.appendChild(actions);
 
       if (Array.isArray(quotation.history) && quotation.history.length > 1) {
         var history = make("details", "ci-quote-history");
         history.appendChild(make("summary", "", "Quotation history (" + quotation.history.length + " versions)"));
         quotation.history.forEach(function (version) {
-          history.appendChild(make("div", "ci-quote-history-row", "Quotation v" + version.version + " · " + version.status + " · " + peso(version.amount)));
+          var versionStatus = version.status === "Declined" ? (revisionPending ? "Changes requested" : "Cancelled") : version.status;
+          history.appendChild(make("div", "ci-quote-history-row", "Quotation v" + version.version + " · " + versionStatus + " · " + peso(version.amount)));
         });
         quotePanel.appendChild(history);
       }
@@ -3422,10 +3848,12 @@ function crmCustomerArrangementLabel(value) {
         quotePanel.appendChild(make("div", "ci-payment-verified", "✓  Deposit has been verified. Your booking is now confirmed."));
       } else if (status === "Accepted") {
         quotePanel.appendChild(make("div", "ci-note", "You accepted this quotation. Pay the " + peso(quotation.deposit_amount) + " deposit online (GCash or Maya) to confirm your booking."));
+      } else if (revisionPending) {
+        quotePanel.appendChild(make("div", "ci-note", "Your change request has been submitted. Please wait for the revised quotation."));
       } else if (status === "Declined") {
         // a closed inquiry already shows its message on the Details tab, so only an open one gets a note here
         if (!/declin|cancel/i.test(asText(firstValue(record, ["status", "stage"])))) {
-          quotePanel.appendChild(make("div", "ci-note", "You declined this quotation or asked for changes. The catering team will send a revised version."));
+          quotePanel.appendChild(make("div", "ci-note", "You requested changes to this quotation. The catering team will send a revised version."));
         }
       } else if (expired) {
         quotePanel.appendChild(make("div", "ci-note", "This quotation has expired. Please message the catering team for a new one."));
@@ -3525,20 +3953,23 @@ function crmCustomerArrangementLabel(value) {
         card.classList.toggle("is-selected", selected);
         card.setAttribute("aria-pressed", String(selected));
       });
-      if (heroTitle) heroTitle.textContent = asText(firstValue(record, ["event_name", "inquiry_name", "title", "subject"])) || "Catering inquiry";
+      if (heroTitle) heroTitle.textContent = asText(firstValue(record, ["inquiry_title"])) || crmCustomerInquiryTitle(record);
       var inquiryRef = asText(firstValue(record, ["inquiry_ref", "reference", "inquiry_reference"]));
       if (heroReference) {
         heroReference.textContent = inquiryRef ? "Inquiry reference · " + inquiryRef : "";
         heroReference.hidden = !inquiryRef;
       }
-      var displayStatus = asText(firstValue(record, ["inquiry_status", "status"])) || "In Progress";
+    var displayStatus = asText(firstValue(record, ["inquiry_status", "status"])) || "In Progress";
+    if (/^declined$/i.test(displayStatus)) displayStatus = "Cancelled"; // legacy terminal inquiry status
       if (heroStatus) heroStatus.textContent = displayStatus;
       if (heroStatus) heroStatus.dataset.status = displayStatus;
       if (heroDescription) heroDescription.textContent = record.booking ? "This inquiry is linked to confirmed booking " + (record.booking.booking_ref || "") + ". Its details and quotation history remain available here." : (record.quotation && record.quotation.status === "Sent" ? "Your quotation is ready for review." : (record.quotation && record.quotation.status === "Accepted" ? "Your quotation has been accepted. Pay the deposit to confirm your booking." : "Your inquiry is currently " + displayStatus.toLowerCase() + ". We’ll prepare a quotation for you soon."));
       if (heroStatus && heroStatus.closest(".ci-hero")) heroStatus.closest(".ci-hero").classList.toggle("is-negative", /declin|cancel/i.test(heroStatus.textContent));   // red banner
       if (eventStrip) {
         empty(eventStrip);
-        [["bi-calendar-event","Event Date",fmtDay(firstValue(record,["event_date","date"]))], ["bi-clock","Pickup Time",asText(record.event_time_display)||asText(record.event_time)], ["bi-layers","Arrangement",crmCustomerArrangementLabel(asText(firstValue(record,["arrangement","service_arrangement"])))], ["bi-cake2","Event Type",asText(firstValue(record,["event_type","type"])) || "—"]].forEach(function (v) {
+        var arrangement = asText(firstValue(record,["arrangement","service_arrangement"]));
+        var dateLabel = /pick/i.test(arrangement) ? "Pickup Date" : /deliver/i.test(arrangement) ? "Delivery Date" : "Event Date";
+        [["bi-calendar-event",dateLabel,fmtDay(firstValue(record,["event_date","date"]))], ["bi-clock",asText(record.event_time_label)||"Service Time",asText(record.event_time_display)||asText(record.event_time)], ["bi-layers","Service Arrangement",crmCustomerArrangementLabel(arrangement)], ["bi-cake2","Event Type",asText(firstValue(record,["event_type","type"])) || "—"]].forEach(function (v) {
           var cell=make("div","ci-event-summary-item"); cell.appendChild(make("i","bi "+v[0])); var copy=make("div",""); copy.appendChild(make("strong","",v[1])); copy.appendChild(make("span","",v[2]||"—")); cell.appendChild(copy); eventStrip.appendChild(cell);
         });
       }
@@ -3562,7 +3993,7 @@ function crmCustomerArrangementLabel(value) {
     }
     function renderList(rows) {
       empty(list);
-      rows = sortInquiries(rows);   // New, In Progress, Quotation Sent, other upcoming, date passed, declined / cancelled
+      rows = sortInquiries(rows);   // New, In Progress, Quotation Sent, other upcoming, date passed, cancelled
       inquiries = rows;
       rows.forEach(function (record, index) {
         var item = document.createElement("li");
@@ -3571,14 +4002,18 @@ function crmCustomerArrangementLabel(value) {
         button.setAttribute("data-ci-index", String(index));
         button.setAttribute("aria-pressed", "false");
         var body = make("span", "ci-card-body");
-        body.appendChild(make("span", "ci-card-title", asText(firstValue(record, ["event_name", "inquiry_name", "title", "subject"])) || "Catering inquiry"));
+        body.appendChild(make("span", "ci-card-title", asText(firstValue(record, ["inquiry_title"])) || crmCustomerInquiryTitle(record)));
+        var inquiryRef = asText(firstValue(record, ["inquiry_ref", "reference", "inquiry_reference"]));
+        if (inquiryRef) body.appendChild(make("span", "ci-reference", inquiryRef));
         var meta = make("span", "ci-card-meta");
         var date = asText(firstValue(record, ["event_date", "date", "created_at"]));
         if (date) meta.appendChild(make("span", "", fmtDay(date) || date));
         var phase = inquiryPhase(record);
         meta.appendChild(make("span", "list-phase " + ["is-upcoming", "is-finished", "is-cancelled"][phase], inquiryPhaseLabels(record)[phase]));
         body.appendChild(meta);
-        var status = make("span", "ci-pill", asText(firstValue(record, ["status", "inquiry_status"])) || "Submitted");
+        var statusText = asText(firstValue(record, ["status", "inquiry_status"])) || "Submitted";
+        if (/^declined$/i.test(statusText)) statusText = "Cancelled"; // legacy terminal inquiry status
+        var status = make("span", "ci-pill", statusText);
         if (/declin|cancel/i.test(status.textContent)) status.classList.add("ci-pill-negative");   // declined / cancelled show in red
         var chevron = make("i", "bi bi-chevron-right ci-card-chevron");
         chevron.setAttribute("aria-hidden", "true");
@@ -3679,6 +4114,13 @@ function crmCustomerArrangementLabel(value) {
     });
     document.addEventListener("crm:inquiry-submitted", function (event) {
       if (!document.body.contains(page)) return;
+      if (event.detail && event.detail.revisionSubmitted) {
+        keepKey = event.detail.inquiry_id ? "id:" + String(event.detail.inquiry_id) : (event.detail.inquiry_ref ? "ref:" + String(event.detail.inquiry_ref) : "");
+        keepIndex = -1;
+        keepTab = "quote";
+        loadInquiries();
+        return;
+      }
       var message = event.detail && event.detail.message;
       showToast(message || "Inquiry submitted.");
       loadInquiries();
@@ -3822,7 +4264,7 @@ function crmCustomerArrangementLabel(value) {
       return n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB";
     }
     function ticketStatusClass(status) {
-      return /resolved|closed/i.test(status) ? "stage-new" : /progress/i.test(status) ? "stage-qualified" : /pending/i.test(status) ? "stage-proposal" : "stage-won";
+      return /closed/i.test(status) ? "crm-status-gray" : /resolved/i.test(status) ? "crm-status-green" : /progress/i.test(status) ? "crm-status-blue-light" : /pending/i.test(status) ? "crm-status-amber" : "crm-status-blue";
     }
     function isPhone() { return window.matchMedia("(max-width: 991.98px)").matches; }
     function showError(node, error, retry) {
@@ -4019,12 +4461,12 @@ function crmCustomerArrangementLabel(value) {
         row.append(make("strong", "", value(quote, [key])));
         card.append(row);
       });
-      /* "View Quotation": opens this chat's inquiry on the Quotation tab, where the customer can accept, decline or request changes */
+      /* "View Quotation": opens this chat's inquiry on the Quotation tab, where the customer can accept, cancel or request changes */
       var chatId = state.conversationId;
       if (chatId) {
         var waiting = /\bsent\b/i.test(String(value(quote, ["status"], "") || value(quote, ["title", "name"], "")));
         var viewRow = make("div", "cib-quote-line");
-        viewRow.append(make("span", "", waiting ? "Accept, decline, or request changes" : "See this in My Inquiries"));
+        viewRow.append(make("span", "", waiting ? "Accept, cancel, or request changes" : "See this in My Inquiries"));
         var view = make("button", "cib-primary flex-shrink-0 text-nowrap align-self-center", "View Quotation");
         view.type = "button";
         view.addEventListener("click", function () { cibOpenQuotation(chatId); });
@@ -4372,7 +4814,7 @@ function crmCustomerArrangementLabel(value) {
       var status = $("#cibThreadStatus");
       status.textContent = value(item, ["status"], "");
       status.hidden = !status.textContent;
-      status.className = "stage-pill " + (/closed|resolved|cancel/i.test(status.textContent) ? "stage-new" : "stage-won");
+      status.className = "stage-pill " + (/closed|cancel/i.test(status.textContent) ? "crm-status-gray" : /resolved/i.test(status.textContent) ? "crm-status-green" : "crm-status-blue");
       var feed = $("#cibMessageFeed");
       setState(feed, "Loading messages…", true);
       try {
@@ -5130,7 +5572,7 @@ function crmCustomerArrangementLabel(value) {
   function renderRecord(page, record, kind) {
     var booking = kind === "booking";
     var prefix = booking ? "homeBooking" : "homeInquiry";
-    var title = firstValue(record, ["event_name", "eventName", "inquiry_name", "inquiryName", "title", "subject", "name"]);
+    var title = booking ? firstValue(record, ["event_name", "eventName", "inquiry_name", "inquiryName", "title", "subject", "name"]) : (firstValue(record, ["inquiry_title"]) || crmCustomerInquiryTitle(record));
     var status = firstValue(record, ["status", "booking_status", "bookingStatus", "inquiry_status", "inquiryStatus"]);
     var date = firstValue(record, ["event_datetime", "eventDateTime", "event_date", "eventDate", "preferred_date", "preferredDate", "schedule", "date"]);
     var guests = firstValue(record, ["expected_guests", "expectedGuests", "guest_count", "guestCount", "pax", "guests"]);
@@ -5195,7 +5637,7 @@ function crmCustomerArrangementLabel(value) {
     var bookingState = page.querySelector("#homeBookingSummaryState");
     var bookingDescription = page.querySelector("#homeBookingSummaryDescription");
     if (inquiryState) inquiryState.textContent = inquiryRecord
-      ? (firstValue(inquiryRecord, ["event_name", "eventName", "title", "name"]) || "Your latest catering inquiry")
+      ? (firstValue(inquiryRecord, ["inquiry_title"]) || crmCustomerInquiryTitle(inquiryRecord))
       : "No inquiries yet.";
     if (inquiryDescription) inquiryDescription.textContent = inquiryRecord
       ? [firstValue(inquiryRecord, ["status", "stage", "inquiry_status"]), (function () { var date = firstValue(inquiryRecord, ["event_datetime", "event_date", "eventDate"]); return date ? formatDate(date) : ""; })()].filter(Boolean).join(" · ") || "Your submitted catering request is shown here."
@@ -5215,9 +5657,9 @@ function crmCustomerArrangementLabel(value) {
       var declined = data && data.declined_inquiry;
       var emptyTitle = empty.querySelector("#homeEmptyTitle");
       var emptyText = empty.querySelector("p");
-      if (emptyTitle) emptyTitle.textContent = declined ? "Your inquiry was declined" : "No upcoming bookings yet";
+      if (emptyTitle) emptyTitle.textContent = declined ? "Your inquiry was cancelled" : "No upcoming bookings yet";
       if (emptyText) emptyText.textContent = declined
-        ? String(declined.event_name || "Your inquiry") + " was declined" + (declined.reason ? ": " + String(declined.reason) : ".") + " You are welcome to send a new inquiry anytime."
+        ? crmCustomerInquiryTitle(declined) + " was cancelled" + (declined.reason ? ": " + String(declined.reason) : ".") + " You are welcome to send a new inquiry anytime."
         : "Once your booking is confirmed, you can track its progress here.";
       empty.hidden = false;
     }

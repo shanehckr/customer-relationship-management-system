@@ -21,7 +21,7 @@
  *   New customers       = registered inside the period (users.created_at; without that column: date of their first inquiry)
  *   Returning clients   = registered before the period AND sent at least one inquiry inside it
  *   Customers by staff  = ALL customers, grouped by the Sales Staff of their most recent accepted inquiry (none = Unassigned)
- *   Inquiries submitted = leads created in the period.  General statuses: In Progress | Confirmed | Declined | Cancelled
+ *   Inquiries submitted = leads created in the period.  General statuses: In Progress | Confirmed | Cancelled
  *   Quotations sent     = inquiries whose quotation was sent in the period (a revised version counts once; Drafts never)
  *   Confirmed bookings  = bookings created in the period (bookings.created_at = the day the deposit confirmed it), not cancelled
  *   Quotation value     = total of those quotations      Booking value = quotation_amount of the confirmed bookings
@@ -159,7 +159,7 @@ function rpTrend(array $buckets, array $dates): array {
 function rpInquiryStage($stage, bool $hasBooking = false): string {
     $s = strtolower(trim((string)$stage));
     if ($s === 'cancelled' || $s === 'canceled') return 'Cancelled';
-    if ($s === 'declined') return 'Declined';
+    if ($s === 'declined') return 'Cancelled';        // legacy terminal inquiry status
     if ($hasBooking) return 'Confirmed';
     return 'In Progress';
 }
@@ -253,8 +253,10 @@ if ($showSales) {
     try {
         ensureBookingFeedbackSchema($db);
         $fbRows = $db->query("SELECT f.feedback_id, f.booking_id, f.rating, f.comments, f.images, f.created_at,
-                                     b.booking_ref, b.customer_name, b.event_title, b.assigned_staff_id, b.assigned_staff
+                                     b.booking_ref, COALESCE(NULLIF(TRIM(u.full_name), ''), CONCAT('Customer #', b.customer_id)) AS customer_name,
+                                     b.event_title, b.assigned_staff_id, b.assigned_staff
                               FROM booking_feedback f LEFT JOIN bookings b ON b.booking_id = f.booking_id
+                              LEFT JOIN users u ON u.user_id = b.customer_id
                               WHERE f.rating > 0 ORDER BY f.created_at DESC, f.feedback_id DESC")->fetchAll();
     } catch (Throwable $e) { error_log('reports-api: feedback rows: ' . $e->getMessage()); }
     try {
@@ -311,7 +313,7 @@ $compute = function (string $from, string $to) use ($showSales, $showTickets, $i
         $out['customer'] = $cust + ['trend' => rpTrend($buckets, $newDates), 'by_staff' => $byStaff];
 
         /* ---------------- inquiries ---------------- */
-        $inq = ['In Progress' => 0, 'Confirmed' => 0, 'Declined' => 0, 'Cancelled' => 0];
+        $inq = ['In Progress' => 0, 'Confirmed' => 0, 'Cancelled' => 0];
         foreach ($leads as $l) {
             if (!rpIn($l['created_at'], $from, $to)) continue;
             if ($isSales && (int)$l['assigned_staff_id'] !== $uid) continue;

@@ -178,6 +178,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
 
   <link rel="stylesheet" href="all-pages-css/stylesheet-login.css">
+  <link rel="stylesheet" href="all-pages-css/cookie-consent.css">
   <link rel="stylesheet" href="all-pages-css/toast.css?v=2">
   <script src="all-pages-js/theme.js"></script>
   <script>
@@ -276,5 +277,6 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
   <script src="all-pages-js/function-for-login.js"></script>
 
 <script src="all-pages-js/toast.js?v=2"></script>
+<script src="all-pages-js/cookie-consent.js" defer></script>
 </body>
 </html>

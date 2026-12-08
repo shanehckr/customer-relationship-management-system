@@ -18,14 +18,26 @@ $subject = $isBalance ? 'Balance payment received' : 'Deposit payment received';
 if ($bookingRef !== '') $subject .= ' - booking ' . $bookingRef;
 if (!$isBalance) $subject .= ' confirmed';
 elseif ($fullyPaid) $subject .= ' fully paid';
+$arrangement = trim((string) ($data['arrangement'] ?? ''));
+$isPickup = stripos($arrangement, 'pick') !== false;
+$isDelivery = !$isPickup && stripos($arrangement, 'deliver') !== false;
+$dateLabel = $isPickup ? 'Pickup date' : ($isDelivery ? 'Delivery date' : 'Event date');
+$timeLabel = $isPickup ? 'Pickup time' : ($isDelivery ? 'Delivery time' : 'Event time');
+$locationLabel = $isPickup ? 'Pickup location' : ($isDelivery ? 'Delivery address' : 'Event venue');
+$eventName = trim((string) ($data['event_name'] ?? ''));
 $eventDate = trim((string) ($data['event_date'] ?? ''));
 $eventTimestamp = $eventDate !== '' ? strtotime($eventDate) : false;
 $dateText = $eventTimestamp !== false ? date('F j, Y', $eventTimestamp) : '';
+$eventTime = trim((string) ($data['event_time'] ?? ''));
+$eventTimestamp = $eventTime !== '' ? strtotime($eventTime) : false;
+$timeText = $eventTimestamp !== false ? date('g:i A', $eventTimestamp) : '';
 $rows = [
     'Booking reference' => $bookingRef,
-    'Event' => $data['event_name'] ?? '',
-    'Event date' => $dateText,
-    'Venue' => $data['location'] ?? '',
+    ...(!$isPickup && !$isDelivery && $eventName !== '' ? ['Event name' => $eventName] : []),
+    $dateLabel => $dateText,
+    ...($timeText !== '' ? [$timeLabel => $timeText] : []),
+    ...(!empty($data['location']) ? [$locationLabel => $data['location']] : []),
+    ...($arrangement !== '' ? ['Service arrangement' => $arrangement] : []),
     'Amount paid' => isset($data['paid']) && is_numeric($data['paid']) ? 'PHP ' . number_format((float) $data['paid'], 2) : '',
     'Payment method' => $data['method'] ?? '',
     'Payment reference' => $data['reference'] ?? '',

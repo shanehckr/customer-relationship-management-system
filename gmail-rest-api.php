@@ -8,6 +8,7 @@ declare(strict_types=1);
  */
 
 require_once __DIR__ . '/includes/Mail/EmailTemplateRenderer.php';
+require_once __DIR__ . '/inquiry-common.php';
 require_once __DIR__ . '/includes/Mail/EmailService.php';
 require_once __DIR__ . '/includes/Mail/EmailQueueWorker.php';
 
@@ -45,10 +46,13 @@ function sendPaymentEmail(array $data): bool
     $subject = $isBalance
         ? 'Balance payment received - booking ' . $bookingRef
         : 'Deposit payment received - booking ' . $bookingRef . ' confirmed';
+    $arrangement = (string)($data['arrangement'] ?? '');
+    $isPickup = arrangementIsPickup($arrangement);
+    $isDelivery = arrangementIsDelivery($arrangement);
     $rows = [
         'Booking reference' => $bookingRef,
-        'Event' => (string) ($data['event_name'] ?? ''),
-        'Event date' => !empty($data['event_date']) ? date('F j, Y', strtotime((string) $data['event_date'])) : '',
+        ...(!$isPickup && !$isDelivery && trim((string)($data['event_name'] ?? '')) !== '' ? ['Event name' => (string)$data['event_name']] : []),
+        ($isPickup ? 'Pickup date' : ($isDelivery ? 'Delivery date' : 'Event date')) => !empty($data['event_date']) ? date('F j, Y', strtotime((string) $data['event_date'])) : '',
         'Service arrangement' => (string) ($data['arrangement'] ?? ''),
         'Payment method' => (string) ($data['method'] ?? ''),
         'Transaction reference' => $reference,
@@ -69,7 +73,7 @@ function sendPaymentEmail(array $data): bool
             'greeting' => $recipient['name'],
             'message' => $isBalance
                 ? 'We verified your remaining balance payment.'
-                : 'We verified your 20% deposit and successfully confirmed your booking.',
+                : 'We verified your ' . (int)($data['deposit_rate'] ?? round(QUOTE_DEPOSIT_RATE * 100)) . '% deposit and successfully confirmed your booking.',
             'amount' => 'PHP ' . number_format((float) ($data['paid'] ?? 0), 2),
             'rows' => $rows,
             'button_text' => 'View My Bookings',

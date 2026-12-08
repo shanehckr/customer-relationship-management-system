@@ -237,16 +237,18 @@ function finalizePayment(AppDatabase $db, int $payRowId, array $pay): void {
         $db->prepare('UPDATE xendit_payments SET status = ?, payment_id = ?, method = ?, amount = ?, booking_id = ?, paid_at = ? WHERE id = ?')
            ->execute(['paid', $payId, $method, $paid, $bookingId, now(), $payRowId]);
         $evName = trim((string)($lead['event_name'] ?? ''));
-        $say('Payment received: ' . quotePeso($paid) . ' via ' . $method . ' (Ref. ' . $payId . '). Your booking for **'
-            . ($evName !== '' ? $evName : 'your event') . '** is confirmed. Thank you!');
+        $service = arrangementOrderLabel($arrangement, $evName);
+        $say('Payment received: ' . quotePeso($paid) . ' via ' . $method . ' (Ref. ' . $payId . '). Your '
+            . arrangementServiceLabel($arrangement, $evName) . ' is confirmed. Thank you!');
         // One follow-up message (the non-refundable policy was already sent when the customer accepted the quotation, so it is not repeated here).
         // No due date here: Sales Staff set it themselves when they send the payment request for the balance.
         $dueNote = '';
         if ($balance > 0) {
             $dueNote = 'The remaining balance of ' . quotePeso($balance) . ' will be requested by our catering team, and the payment request with its due date will be sent to you here. ';
         }
-        $say('Your event date is now reserved exclusively for you. ' . $dueNote
-           . 'Our catering team will contact you before your event date to confirm the final details. '
+        $serviceDate = arrangementDateLabel($arrangement);
+        $say('Your requested ' . $serviceDate . ' is now reserved for you. ' . $dueNote
+           . 'Our team will contact you before then to confirm the final details. '
            . 'If you need to make changes or have any questions, please message us here.', 'Catering Team');
         $mail = [
             'to_email'    => (string)($lead['customer_email'] ?? ''),
@@ -259,6 +261,7 @@ function finalizePayment(AppDatabase $db, int $payRowId, array $pay): void {
             'location'    => (string)($lead['event_location'] ?? ''),
             'arrangement' => arrangementDisplay($arrangement),
             'paid'        => $paid,
+            'deposit_rate' => (int)($q['deposit_rate'] ?? round(QUOTE_DEPOSIT_RATE * 100)),
             'total'       => $total,
             'balance'     => $balance,
             'method'      => $method,
@@ -277,11 +280,11 @@ function finalizePayment(AppDatabase $db, int $payRowId, array $pay): void {
     // A mail failure must NEVER undo or break the payment, so it is only logged.
     // Bell: the customer, the Sales Staff of this inquiry and Admin / Manager hear about the deposit + new booking.
     if ($mail) {
-        $nfEvent = trim((string)($lead['event_name'] ?? '')) !== '' ? $lead['event_name'] : 'an event';
+        $nfEvent = arrangementOrderLabel($lead['arrangement'] ?? '', $lead['event_name'] ?? '');
         notifySend($db, [
             'type' => 'deal', 'kind' => 'booking', 'ref' => $bookingRef,
             'title' => 'Payment received - booking confirmed',
-            'message' => quotePeso($paid) . ' paid via ' . $method . ' for ' . $nfEvent . '. Booking ' . $bookingRef . ' is confirmed.',
+            'message' => quotePeso($paid) . ' paid via ' . $method . ' for the ' . arrangementServiceLabel($lead['arrangement'] ?? '', $lead['event_name'] ?? '') . ' (' . $bookingRef . '). The booking is confirmed.',
             'user_ids' => array_values(array_filter([(int)($lead['customer_id'] ?? 0), (int)($lead['assigned_staff_id'] ?? 0)])),
             'customer' => [
                 'title' => 'Payment received',
@@ -313,10 +316,11 @@ function finalizePayment(AppDatabase $db, int $payRowId, array $pay): void {
 }
 
 function customerIdOrFail(): int {
-    global $TEST_CUSTOMER_ID;
-    $id = (int)sessionFirst(['customer_id', 'user_id', 'id']);
-    if (!$id && $TEST_CUSTOMER_ID) $id = (int)$TEST_CUSTOMER_ID;
-    if (!$id) fail('Please log in again.', 401);
+    $id = $_SESSION['user_id'] ?? 0;
+    if (!is_int($id) || $id < 1) fail('Please log in again.', 401);
+    if (strtolower(trim((string)($_SESSION['role_name'] ?? ''))) !== 'customer') {
+        fail('You are not authorized to access customer payments.', 403);
+    }
     return $id;
 }
 function redirectToCustomer(string $result, string $extra = ''): void {
@@ -451,7 +455,7 @@ function finalizeBalancePayment(AppDatabase $db, int $reqId, array $pay): void {
         $ev = trim((string)($b['event_title'] ?? ''));
         $say('Payment received: ' . quotePeso($paid) . ' via ' . $method . ' (Ref. ' . $payId . '). '
            . ($balance <= 0
-                ? 'Your booking for **' . ($ev !== '' ? $ev : 'your event') . '** is now fully paid. Thank you!'
+                ? 'Your ' . arrangementServiceLabel($b['arrangement'] ?? '', $ev) . ' is now fully paid. Thank you!'
                 : 'Your remaining balance is ' . quotePeso($balance) . '.'));
         $mail = [
             'to_email'    => '',                                   // looked up after the commit (inquiry email, then account email)
@@ -482,18 +486,18 @@ function finalizeBalancePayment(AppDatabase $db, int $reqId, array $pay): void {
     // Bell: the customer, the Sales Staff of this booking and Admin / Manager hear about the balance payment.
     if ($mail) {
         $nfRef = $mail['booking_ref'];
-        $nfEvent = $mail['event_name'] !== '' ? $mail['event_name'] : 'an event';
+        $nfEvent = arrangementOrderLabel($b['arrangement'] ?? '', $mail['event_name']);
         $nfDone = $mail['balance'] <= 0;
         notifySend($db, [
             'type' => 'deal', 'kind' => 'booking', 'ref' => $nfRef,
             'title' => $nfDone ? 'Booking fully paid' : 'Balance payment received',
-            'message' => quotePeso($paid) . ' paid via ' . $method . ' for ' . $nfEvent . ' (' . $nfRef . ').'
+            'message' => quotePeso($paid) . ' paid via ' . $method . ' for the ' . arrangementServiceLabel($b['arrangement'] ?? '', $mail['event_name']) . ' (' . $nfRef . ').'
                        . ($nfDone ? ' Fully paid.' : ' Remaining ' . quotePeso($mail['balance']) . '.'),
             'user_ids' => array_values(array_filter([$mailCustomerId, (int)($b['assigned_staff_id'] ?? 0)])),
             'customer' => [
                 'title' => 'Payment received',
-                'message' => 'We received your ' . quotePeso($paid) . ' payment for ' . $nfEvent . '.'
-                           . ($nfDone ? ' Your booking is fully paid. Thank you!' : ' Remaining balance: ' . quotePeso($mail['balance']) . '.'),
+                'message' => 'We received your ' . quotePeso($paid) . ' payment.'
+                           . ($nfDone ? ' Your ' . arrangementServiceLabel($b['arrangement'] ?? '', $mail['event_name']) . ' is fully paid. Thank you!' : ' Remaining balance for ' . $nfEvent . ': ' . quotePeso($mail['balance']) . '.'),
             ],
         ]);
     }
@@ -527,7 +531,7 @@ if ($action === 'create_checkout') {
 
     $st = $db->prepare("SELECT q.*, qv.valid_until, qv.valid_until_time, qv.deposit_rate, qv.deposit_amount,
                                qv.subtotal, qv.discount_amount, qv.additional_charges, qv.total_amount AS normalized_total,
-                               l.stage AS lead_stage, l.event_name, l.event_date AS lead_event_date, l.customer_name, l.customer_email
+                               l.stage AS lead_stage, l.event_name, l.arrangement, l.event_date AS lead_event_date, l.customer_name, l.customer_email
                         FROM quotations q JOIN quotation_versions qv ON qv.quotation_id=q.quotation_id AND qv.version_number=q.version
                         JOIN leads l ON l.`$LEAD_PK` = q.inquiry_id
                         WHERE q.quotation_id = ? AND l.customer_id = ?");
@@ -547,7 +551,7 @@ if ($action === 'create_checkout') {
     if ($bk->fetch()) fail('This inquiry already has a booking. The deposit was paid.', 409);
     if (!empty($q['lead_event_date']) && ($q['sent_at'] ?: $q['prepared_at']) >= DEADLINES_APPLY_FROM
         && date('Y-m-d') > quoteDepositDeadline((string)$q['lead_event_date'], $q['valid_until'] ?? null)) {
-        fail('The deposit deadline for this event (' . quoteDay(quoteDepositDeadline((string)$q['lead_event_date'], $q['valid_until'] ?? null)) . ') has passed. Please send a new inquiry.', 409);
+        fail('The deposit deadline for the requested date (' . quoteDay(quoteDepositDeadline((string)$q['lead_event_date'], $q['valid_until'] ?? null)) . ') has passed. Please send a new inquiry.', 409);
     }
 
     $amount = round((float)$q['deposit_amount'], 2);
@@ -595,12 +599,12 @@ if ($action === 'create_checkout') {
     }
     $invoiceSeconds = xenSecondsUntil($dueAt);
 
-    $itemName = 'Catering deposit - ' . ($q['event_name'] ?: 'Catering event');
+    $itemName = 'Deposit - ' . arrangementServiceLabel($q['arrangement'] ?? '', $q['event_name'] ?? '');
     $body = [
         'external_id'      => quoteRef($iid) . '-' . $rowId . '-' . time(),          // must be unique per invoice
         'amount'           => $amount,
         'currency'         => XENDIT_CURRENCY,
-        'description'      => 'Deposit for ' . ($q['event_name'] ?: 'Catering event')
+        'description'      => 'Deposit for ' . arrangementServiceLabel($q['arrangement'] ?? '', $q['event_name'] ?? '')
                               . ' (' . ((int)$q['deposit_rate'] ?: (int)round(QUOTE_DEPOSIT_RATE * 100)) . '% deposit, quotation v' . (int)$q['version'] . ')',
         'invoice_duration' => $invoiceSeconds,
         'payment_methods'  => ['GCASH', 'PAYMAYA'],                  // only GCash and Maya appear on the checkout page
@@ -715,7 +719,7 @@ if ($action === 'pay_request') {
     $invoiceSeconds = xenSecondsUntil($dueAt);
 
     $ref  = $b['booking_ref'] ?: 'BK-' . str_pad((string)$b['booking_id'], 4, '0', STR_PAD_LEFT);
-    $ev   = trim((string)($b['event_title'] ?? '')) ?: 'Catering event';
+    $ev   = arrangementServiceLabel($b['arrangement'] ?? '', $b['event_title'] ?? '');
     $body = [
         'external_id'      => 'BAL-' . $ref . '-' . (int)$req['id'] . '-' . time(),     // must be unique per invoice
         'amount'           => $amount,
@@ -723,7 +727,7 @@ if ($action === 'pay_request') {
         'description'      => 'Remaining balance for ' . $ev,
         'invoice_duration' => $invoiceSeconds,
         'payment_methods'  => ['GCASH', 'PAYMAYA'],
-        'items'            => [['name' => 'Catering balance - ' . $ev, 'quantity' => 1, 'price' => $amount]],
+        'items'            => [['name' => 'Balance - ' . $ev, 'quantity' => 1, 'price' => $amount]],
         'success_redirect_url' => APP_BASE_URL . '/xendit-api.php?action=return_balance&result=success&id=' . (int)$req['id'],
         'failure_redirect_url' => APP_BASE_URL . '/xendit-api.php?action=return_balance&result=cancel&id=' . (int)$req['id'],
     ];

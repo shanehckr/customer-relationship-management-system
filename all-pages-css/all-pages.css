@@ -819,9 +819,9 @@ html.dark-mode .settings-secondary-btn:focus {
   white-space: nowrap;
 }
 
-.status-badge.status-upcoming { background-color: #dbeafe !important; color: #1e3a8a !important; }
-.status-badge.status-in-progress { background-color: #fef3c7 !important; color: #92400e !important; }
-.status-badge.status-cancelled { background-color: #fee2e2 !important; color: #991b1b !important; }
+.status-badge.status-upcoming { background-color: #e0f2fe !important; color: #075985 !important; }
+.status-badge.status-in-progress { background-color: #dbeafe !important; color: #1e3a8a !important; }
+.status-badge.status-cancelled { background-color: #e5e7eb !important; color: #374151 !important; }
 .status-badge.status-completed { background-color: #d1fae5 !important; color: #065f46 !important; }
 
 .type-pill {
@@ -863,13 +863,37 @@ html.dark-mode .settings-secondary-btn:focus {
   white-space: nowrap;
 }
 
-.ticket-open, .ticket-urgent { background-color: #fee2e2 !important; color: #991b1b !important; }
-.ticket-in-progress { background-color: #dbeafe !important; color: #1e3a8a !important; }
+.ticket-open { background-color: #dbeafe !important; color: #1e3a8a !important; }
+.ticket-urgent { background-color: #fee2e2 !important; color: #991b1b !important; }
+.ticket-in-progress { background-color: #e0f2fe !important; color: #075985 !important; }
 .ticket-high { background-color: #ffedd5 !important; color: #9a3412 !important; }
 .ticket-pending { background-color: #fef3c7 !important; color: #92400e !important; }
 .ticket-medium { background-color: #fef9c3 !important; color: #854d0e !important; }
 .ticket-resolved, .ticket-low { background-color: #d1fae5 !important; color: #065f46 !important; }
 
+/* Shared status colors: same semantic meaning across badges, tables and dashboards. */
+.crm-status-blue { background-color: #dbeafe !important; color: #1e3a8a !important; }
+.crm-status-blue-strong { background-color: #bfdbfe !important; color: #1e40af !important; }
+.crm-status-blue-light { background-color: #e0f2fe !important; color: #075985 !important; }
+.crm-status-blue-deep { background-color: #93c5fd !important; color: #1e3a8a !important; }
+.crm-status-green { background-color: #d1fae5 !important; color: #065f46 !important; }
+.crm-status-green-strong { background-color: #bbf7d0 !important; color: #166534 !important; }
+.crm-status-amber { background-color: #fef3c7 !important; color: #92400e !important; }
+.crm-status-amber-strong { background-color: #ffedd5 !important; color: #9a3412 !important; }
+.crm-status-amber-light { background-color: #fef9c3 !important; color: #854d0e !important; }
+.crm-status-red { background-color: #fee2e2 !important; color: #991b1b !important; }
+.crm-status-gray { background-color: #e5e7eb !important; color: #374151 !important; }
+html.dark-mode .crm-status-blue { background-color: rgba(59,130,246,.18) !important; color: #bfdbfe !important; }
+html.dark-mode .crm-status-blue-strong { background-color: rgba(59,130,246,.3) !important; color: #dbeafe !important; }
+html.dark-mode .crm-status-blue-light { background-color: rgba(14,165,233,.2) !important; color: #bae6fd !important; }
+html.dark-mode .crm-status-blue-deep { background-color: rgba(37,99,235,.42) !important; color: #dbeafe !important; }
+html.dark-mode .crm-status-green { background-color: rgba(22,163,74,.2) !important; color: #bbf7d0 !important; }
+html.dark-mode .crm-status-green-strong { background-color: rgba(22,163,74,.32) !important; color: #dcfce7 !important; }
+html.dark-mode .crm-status-amber { background-color: rgba(245,158,11,.2) !important; color: #fde68a !important; }
+html.dark-mode .crm-status-amber-strong { background-color: rgba(249,115,22,.22) !important; color: #fed7aa !important; }
+html.dark-mode .crm-status-amber-light { background-color: rgba(234,179,8,.18) !important; color: #fef08a !important; }
+html.dark-mode .crm-status-red { background-color: rgba(239,68,68,.2) !important; color: #fecaca !important; }
+html.dark-mode .crm-status-gray { background-color: rgba(100,116,139,.3) !important; color: #e2e8f0 !important; }
 /* Settings: access / denied */
 .settings-access-badge,
 .settings-denied-badge {
@@ -9574,6 +9598,8 @@ html.light-mode .av-d-total { color: #166044; }
 .av-d-table .av-d-details { color: var(--text-muted); font-size: 12.5px; }
 .ci-page .av-d-table .av-d-details, .ci-page .av-d-table th.av-d-price { padding-right: 0; padding-left: 24px; text-align: right; white-space: nowrap; }
 .ci-page .av-d-table .av-d-details { color: var(--text-main); font-size: 14px; font-weight: 600; }
+.cb-page .av-d-table .av-d-details, .cb-page .av-d-table th.av-d-price { padding-right: 0; padding-left: 24px; text-align: right; white-space: nowrap; }
+.cb-page .av-d-table .av-d-details { color: var(--text-main); font-size: 14px; font-weight: 600; }
 .av-d-cat { display: inline-block; padding: 3px 10px; border-radius: 6px; background: rgba(43, 182, 115, 0.12); color: var(--accent-green); font-size: 12px; font-weight: 700; }
 html.light-mode .av-d-cat { color: #166044; }
 .av-d-versions { display: grid; gap: 8px; margin-top: 6px; }
@@ -9627,8 +9653,8 @@ html.light-mode .settings-table td .settings-actions .btn.action-btn-edit { colo
 .settings-action-divider { width: 1px; height: 16px; background: var(--border-color); }
 
 /* Settings status pill: reuses the shared .status-badge, only adds the Active / Inactive colours (Admin and Manager) */
-.status-badge.status-active { background-color: #1f9d63 !important; color: #ffffff !important; }
-.status-badge.status-inactive { background-color: #6b7280 !important; color: #ffffff !important; }
+.status-badge.status-active { background-color: #dbeafe !important; color: #1e3a8a !important; }
+.status-badge.status-inactive { background-color: #e5e7eb !important; color: #374151 !important; }
 .settings-table .status-badge { padding: 4px 12px !important; font-size: 12px !important; }
 
 /* Manager: no Edit button (the server also blocks it), same rule as Delete */
@@ -9909,6 +9935,7 @@ html.dark-mode .card.sd-stat .stat-number.is-teal { color: #2dd4bf !important; }
 .mm-icon-btn { display: inline-flex; align-items: center; justify-content: center; border: 0; background: transparent; color: var(--text-muted); cursor: pointer; transition: background-color 0.15s, color 0.15s; }
 .mm-icon-btn:hover, .mm-icon-btn:focus-visible { background: rgba(43, 182, 115, 0.16); color: var(--accent-green); }
 .mm-icon-danger:hover, .mm-icon-danger:focus-visible { background: rgba(233, 69, 90, 0.16); color: #e9455a; }
+.mm-permanent-delete { color: #e9455a; }
 
 .mm-modal .modal-content { border: 1px solid var(--border-color); background: var(--card-bg); color: var(--text-main); }
 .mm-label { display: block; color: var(--text-muted); font-weight: 800; letter-spacing: 0.05em; text-transform: uppercase; }
@@ -9928,6 +9955,36 @@ html.dark-mode .card.sd-stat .stat-number.is-teal { color: #2dd4bf !important; }
 .mm-btn-cancel:hover { color: var(--text-main); }
 .mm-btn-danger { border: 0; border-radius: 12px; background: #e9455a; color: #ffffff; font-weight: 700; }
 .mm-btn-danger:hover { filter: brightness(1.08); color: #ffffff; }
+#mmPermanentDeleteModal .mm-permanent-delete-item {
+  display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: baseline; gap: 0 10px;
+  margin-bottom: 0; padding: 10px 12px; border-radius: 10px; background: rgba(148, 163, 184, 0.16);
+}
+#mmPermanentDeleteModal .mm-permanent-delete-label { color: var(--text-muted); font-weight: 400; }
+#mmPermanentDeleteModal .mm-permanent-delete-name { min-width: 0; color: var(--text-main); font-weight: 700; overflow-wrap: anywhere; }
+#mmPermanentDeleteModal .mm-btn-permanent-delete {
+  --bs-btn-color: #ffffff;
+  --bs-btn-bg: #e9455a;
+  --bs-btn-border-color: #e9455a;
+  --bs-btn-hover-color: #ffffff;
+  --bs-btn-hover-bg: #d43249;
+  --bs-btn-hover-border-color: #d43249;
+  --bs-btn-active-color: #ffffff;
+  --bs-btn-active-bg: #bd293f;
+  --bs-btn-active-border-color: #bd293f;
+  background-color: #e9455a; border-color: #e9455a; color: #ffffff;
+  font-weight: 700; text-align: center;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.15s ease;
+}
+#mmPermanentDeleteModal .mm-btn-permanent-delete:hover {
+  background-color: #d43249; border-color: #d43249; color: #ffffff; filter: none;
+}
+#mmPermanentDeleteModal .mm-btn-permanent-delete:active {
+  background-color: #bd293f; border-color: #bd293f; color: #ffffff; filter: none;
+  transform: translateY(1px) scale(0.99);
+}
+#mmPermanentDeleteModal .mm-btn-permanent-delete:focus-visible {
+  outline: 3px solid rgba(233, 69, 90, 0.4); outline-offset: 2px;
+}
 .mm-view-media { position: relative; display: flex; align-items: center; justify-content: center; overflow: hidden; background: rgba(148, 163, 184, 0.14); font-size: 44px; color: var(--text-muted); }
 .mm-view-media img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 .mm-view-media img[hidden] { display: none; }
@@ -10115,6 +10172,10 @@ html.dark-mode .card.sd-stat .stat-number.is-teal { color: #2dd4bf !important; }
 .mm-modal .modal-footer { gap: 8px; padding-top: 12px !important; padding-bottom: 14px; }
 .mm-modal .modal-footer .btn, .mm-modal .modal-body .btn.modal-btn-white, .mm-modal .modal-body .btn.modal-btn-danger {
   height: 36px !important; padding: 0 16px !important; font-size: 13.5px !important; border-radius: 10px !important; display: inline-flex; align-items: center; justify-content: center;
+}
+@media (max-width: 359.98px) {
+  #mmPermanentDeleteModal .modal-footer { flex-direction: column; align-items: stretch; }
+  #mmPermanentDeleteModal .modal-footer .btn { width: 100%; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 }
 #mmDiscardModal .modal-content.custom-modal-card { padding: 16px 18px !important; }
 #mmDiscardModal .modal-body { padding: 0; }
@@ -12726,7 +12787,7 @@ html.role-customer .sidebar-nav .nav-link {
   }
 }
 
-/* Customer inquiry, step 1: menu browsing and selection summary. */
+/* Customer inquiry, step 2: menu browsing and selection summary. */
 #inquiryWizardModal.iw-show-menu-step,
 #inquiryWizardModal.iw-show-menu-step * { font-family: "Inter", sans-serif !important; }
 #inquiryWizardModal.iw-show-menu-step .iw-card { background: var(--iw-bg); color: var(--text-main); }
@@ -12745,6 +12806,20 @@ html.role-customer .sidebar-nav .nav-link {
 #inquiryWizardModal .iw-step-label { margin-top: 6px; color: var(--text-muted); font-size: 11px; letter-spacing: 0; }
 #inquiryWizardModal .iw-step.is-current .iw-step-label,
 #inquiryWizardModal .iw-step.is-done .iw-step-label { color: var(--accent-green); }
+#inquiryWizardModal .iw-arrangement-field .iw-label { margin-bottom: 4px; }
+#inquiryWizardModal .iw-arrangement-subtitle { margin: 0 0 16px; color: var(--iw-muted); font-family: Inter, sans-serif; font-size: 12px; font-weight: 400; line-height: 1.45; }
+#inquiryWizardModal .iw-arrangement-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+#inquiryWizardModal .iw-arrangement-card { position: relative; display: flex; width: 100%; min-width: 0; min-height: 184px; flex-direction: column; align-items: flex-start; padding: 20px; border: 1px solid var(--iw-border); border-radius: 14px; background: var(--iw-surface); color: var(--iw-text); font: inherit; text-align: left; white-space: normal; cursor: pointer; transition: transform .16s ease, border-color .16s ease, background-color .16s ease, box-shadow .16s ease; }
+#inquiryWizardModal .iw-arrangement-card:hover { transform: translateY(-2px); border-color: var(--iw-green); box-shadow: 0 5px 16px rgba(0, 0, 0, .08); }
+#inquiryWizardModal .iw-arrangement-card:focus-visible { outline: 3px solid var(--iw-green); outline-offset: 3px; }
+#inquiryWizardModal .iw-arrangement-card.is-selected { padding: 19px; border: 2px solid var(--iw-green); background: var(--iw-active); }
+#inquiryWizardModal .iw-arrangement-icon { margin: 0 0 13px; color: var(--iw-green); font-size: 30px; line-height: 1; }
+#inquiryWizardModal .iw-arrangement-title { margin-bottom: 5px; color: var(--iw-text); font-size: 17px; font-weight: 750; line-height: 1.25; }
+#inquiryWizardModal .iw-arrangement-card.is-selected .iw-arrangement-title { color: var(--iw-green); }
+#inquiryWizardModal .iw-arrangement-description { max-width: 29ch; color: var(--iw-muted); font-size: 13px; line-height: 1.45; }
+#inquiryWizardModal .iw-arrangement-indicator { position: absolute; top: 13px; right: 13px; display: grid; width: 23px; height: 23px; place-items: center; border: 1px solid var(--iw-border); border-radius: 50%; background: var(--iw-surface); color: transparent; font-size: 13px; transition: background-color .16s ease, border-color .16s ease, color .16s ease; }
+#inquiryWizardModal .iw-arrangement-card.is-selected .iw-arrangement-indicator { border-color: var(--iw-green); background: var(--iw-green); color: #fff; }
+#inquiryWizardModal .iw-arrangement-grid[aria-invalid="true"] .iw-arrangement-card { border-color: var(--iw-error); }
 #inquiryWizardModal.iw-show-menu-step .iw-body { display: flex; flex: 1 1 auto; min-height: 0; padding: 0; overflow: hidden; }
 #inquiryWizardModal.iw-show-menu-step .iw-panel[hidden] { display: none !important; }
 #inquiryWizardModal.iw-show-menu-step .iw-menu-step { display: grid; flex: 1 1 auto; min-height: 0; grid-template-columns: minmax(0, 1.9fr) minmax(310px, 1fr); padding: 0; }
@@ -12752,9 +12827,9 @@ html.role-customer .sidebar-nav .nav-link {
 #inquiryWizardModal.iw-show-menu-step .iw-food-heading { flex: 0 0 auto; margin-bottom: 10px; }
 #inquiryWizardModal.iw-show-menu-step .iw-h3 { color: var(--text-main) !important; font-size: 23px !important; font-weight: 750; letter-spacing: -.03em; }
 #inquiryWizardModal.iw-show-menu-step .iw-error { color: #b42335; }
-#inquiryWizardModal.iw-show-menu-step .iw-category-tabs { display: flex; flex: 0 0 auto; gap: 8px; margin-bottom: 12px; }
-#inquiryWizardModal.iw-show-menu-step .iw-category-tab { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-width: 110px; height: 40px; padding: 0 11px; border: 1px solid var(--border-color); border-radius: 16px; background: var(--iw-surface); color: var(--text-main); font-size: 13px; font-weight: 700; cursor: pointer; transition: background-color .15s ease, border-color .15s ease, color .15s ease; }
-#inquiryWizardModal.iw-show-menu-step .iw-category-tab i { display: none; }   /* no icon on the category buttons (All Menu / Lechon / Bilao / Viands) */
+#inquiryWizardModal.iw-show-menu-step .iw-category-tabs { display: flex; flex: 0 0 auto; gap: 8px; margin-bottom: 12px; min-width: 0; overflow-x: auto; }
+#inquiryWizardModal.iw-show-menu-step .iw-category-tab { display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: center; gap: 7px; min-width: 110px; height: 40px; padding: 0 11px; border: 1px solid var(--border-color); border-radius: 16px; background: var(--iw-surface); color: var(--text-main); font-size: 13px; font-weight: 700; cursor: pointer; transition: background-color .15s ease, border-color .15s ease, color .15s ease; }
+#inquiryWizardModal.iw-show-menu-step .iw-category-tab i { display: none; }
 #inquiryWizardModal.iw-show-menu-step .iw-category-tab:hover { border-color: var(--accent-green); background: var(--ch-tint); }
 #inquiryWizardModal.iw-show-menu-step .iw-category-tab.is-active { border-color: var(--accent-green); background: var(--accent-green); color: #fff; }
 #inquiryWizardModal.iw-show-menu-step .iw-menu { display: flex; flex: 1 1 auto; flex-direction: column; gap: 9px; min-height: 0; padding: 0 0 2px; overflow-x: hidden; overflow-y: auto; }
@@ -12770,7 +12845,6 @@ html.role-customer .sidebar-nav .nav-link {
 #inquiryWizardModal.iw-show-menu-step .iw-dish-details { display: flex; flex-direction: column; justify-content: center; min-width: 0; }
 #inquiryWizardModal.iw-show-menu-step .iw-dish-title-line { display: flex; align-items: center; gap: 8px; min-width: 0; margin-bottom: 2px; }
 #inquiryWizardModal.iw-show-menu-step .iw-dish-name { color: var(--text-main) !important; font-size: 17px; font-weight: 750; line-height: 1.2; cursor: pointer; }
-#inquiryWizardModal.iw-show-menu-step .iw-category-pill { flex: 0 0 auto; padding: 4px 9px; border-radius: 999px; background: var(--ch-tint); color: var(--accent-green); font-size: 12px; font-weight: 700; }
 #inquiryWizardModal.iw-show-menu-step .iw-dish-fixed-price { margin: 4px 0 7px; color: var(--accent-green); font-size: 18px; font-weight: 750; }
 #inquiryWizardModal.iw-show-menu-step .iw-dish-specs { margin: 0; color: var(--text-muted); font-size: 13px; }
 #inquiryWizardModal.iw-show-menu-step .iw-serving-label { margin: 2px 0 6px; color: var(--text-muted); font-size: 13px; }
@@ -12880,6 +12954,7 @@ html.role-customer .sidebar-nav .nav-link {
 #inquiryWizardModal .iw-review-stack .iw-review-notes { margin: 0; color: var(--iw-text); font-size: 14px; line-height: 1.45; }
 #inquiryWizardModal .iw-footer-right { display: flex; align-items: center; gap: 18px; }
 #inquiryWizardModal .iw-estimate { display: flex; align-items: baseline; gap: 6px; color: var(--text-main); font-size: 14px; font-weight: 650; white-space: nowrap; }
+#inquiryWizardModal .iw-estimate[hidden] { display: none !important; }
 #inquiryWizardModal .iw-estimate strong { color: var(--accent-green); font-size: 21px; font-weight: 800; }
 #inquiryWizardModal .iw-btn-ghost { min-width: 118px; height: 46px; border-color: var(--border-color); border-radius: 13px; color: var(--text-main); font-size: 15px; }
 #inquiryWizardModal .iw-btn-primary { min-width: 158px; height: 46px; border-radius: 13px; background: var(--accent-green); color: #fff; font-size: 15px; }
@@ -12890,6 +12965,9 @@ html.role-customer .sidebar-nav .nav-link {
 
 @media (max-width: 1050px) {
   #inquiryWizardModal .modal-dialog.iw-dialog { width: min(940px, 92vw) !important; max-width: 92vw !important; }
+  #inquiryWizardModal .iw-arrangement-grid { gap: 12px; }
+  #inquiryWizardModal .iw-arrangement-card { min-height: 174px; padding: 18px; }
+  #inquiryWizardModal .iw-arrangement-card.is-selected { padding: 17px; }
   #inquiryWizardModal.iw-show-menu-step .iw-menu-step { grid-template-columns: minmax(0, 1.7fr) minmax(300px, 1fr); }
   #inquiryWizardModal.iw-show-menu-step .iw-food-column { padding-right: 16px; padding-left: 16px; }
   #inquiryWizardModal.iw-show-menu-step .iw-category-tabs { gap: 6px; overflow-x: auto; }
@@ -12916,6 +12994,12 @@ html.role-customer .sidebar-nav .nav-link {
 }
 @media (max-width: 767.98px) {
   #inquiryWizardModal .modal-dialog.iw-dialog { width: calc(100% - 16px) !important; max-width: none !important; margin: 8px !important; min-height: calc(100% - 16px) !important; }
+  #inquiryWizardModal .iw-arrangement-grid { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  #inquiryWizardModal .iw-arrangement-card,
+  #inquiryWizardModal .iw-arrangement-card.is-selected { display: grid; min-height: 104px; grid-template-columns: 42px minmax(0, 1fr); grid-template-rows: auto auto; align-items: center; column-gap: 12px; row-gap: 4px; padding: 15px 48px 15px 15px; }
+  #inquiryWizardModal .iw-arrangement-icon { grid-column: 1; grid-row: 1 / 3; justify-self: center; margin: 0; font-size: 27px; }
+  #inquiryWizardModal .iw-arrangement-title { grid-column: 2; grid-row: 1; margin: 0; }
+  #inquiryWizardModal .iw-arrangement-description { grid-column: 2; grid-row: 2; max-width: none; }
   #inquiryWizardModal.iw-show-menu-step .iw-card { height: calc(100dvh - 16px); max-height: calc(100dvh - 16px); }
   #inquiryWizardModal.iw-show-menu-step .iw-header { padding: 14px 16px 0; }
   #inquiryWizardModal.iw-show-menu-step .iw-title { font-size: 24px !important; }
@@ -12971,6 +13055,11 @@ html.role-customer .sidebar-nav .nav-link {
   #inquiryWizardModal.iw-show-menu-step .iw-btn-primary { min-width: 0; height: 44px; padding: 0 12px; border-radius: 12px; font-size: 14px; }
 }
 body:has(#inquiryWizardModal.show) > .modal-backdrop.show { opacity: .52; }
+
+/* A revision confirmation stays above the open inquiry wizard and its original backdrop. */
+body:has(#inquiryWizardModal.show):has(.crm-layered-confirm.show) > .modal-backdrop.show:not(.crm-confirm-backdrop) { z-index: 1040; }
+body:has(#inquiryWizardModal.show) > .modal-backdrop.crm-confirm-backdrop.show { z-index: 1060; }
+body:has(#inquiryWizardModal.show) .crm-layered-confirm.show { z-index: 1070; }
 
 /* Customer My Inquiries: final approved two-state layout */
 .ci-page { font-family: "Inter", sans-serif !important; }
@@ -14159,6 +14248,7 @@ html.dark-mode.role-customer .cb-page .cb-booking-button.is-active {
 html.role-customer .ci-page .ci-card.is-selected .ci-card-title,
 html.role-customer .ci-page .ci-card.is-selected .ci-card-meta,
 html.role-customer .ci-page .ci-card.is-selected .ci-card-chevron,
+html.role-customer .ci-page .ci-card.is-selected .ci-reference,
 html.role-customer .cb-page .cb-booking-button.is-active .cb-booking-name,
 html.role-customer .cb-page .cb-booking-button.is-active .cb-booking-meta,
 html.role-customer .cb-page .cb-booking-button.is-active .cb-booking-arrow { color: #fff; }

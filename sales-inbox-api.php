@@ -135,6 +135,11 @@ function conversationQuery(AppDatabase $db, string $where, array $args): array {
     global $CUSTOMER_TABLE, $CUSTOMER_ID_COL, $CUSTOMER_NAME_SQL, $CUSTOMER_EMAIL_COL, $CUSTOMER_PHOTO_SQL;
     $base = "cv.id, cv.customer_id, cv.title, cv.reference, cv.status, cv.inquiry_id,
         cv.created_at, cv.updated_at,
+        (SELECT CASE WHEN LOWER(COALESCE(l.arrangement,'')) LIKE '%pick%' THEN 'Pickup Inquiry'
+                     WHEN LOWER(COALESCE(l.arrangement,'')) LIKE '%deliver%' THEN 'Delivery Inquiry'
+                     WHEN NULLIF(TRIM(COALESCE(l.event_name,'')), '') IS NOT NULL THEN l.event_name
+                     ELSE 'Catering Inquiry' END
+         FROM `$DB_CATERING`.leads l WHERE l.`$LEAD_PK` = cv.inquiry_id LIMIT 1) AS inquiry_title,
         (SELECT m.message     FROM cib_messages m WHERE m.conversation_id = cv.id ORDER BY m.id DESC LIMIT 1) AS last_message,
         (SELECT m.sender_id   FROM cib_messages m WHERE m.conversation_id = cv.id ORDER BY m.id DESC LIMIT 1) AS last_sender_id,
         (SELECT m.attachments FROM cib_messages m WHERE m.conversation_id = cv.id ORDER BY m.id DESC LIMIT 1) AS last_attachments,
@@ -158,14 +163,16 @@ function conversationQuery(AppDatabase $db, string $where, array $args): array {
     $currentUserId = (int)($_SESSION['user_id'] ?? 0);
     return array_map(function ($r) use ($db, $currentUserId) {
         $name = trim((string)($r['customer_name'] ?? ''));
-        $last = str_replace('**', '', staffAcceptText($db, $r['inquiry_id'], (string)$r['title'], (string)($r['reference'] ?: 'INQ-' . str_pad((string)$r['id'], 4, '0', STR_PAD_LEFT)), (string)$r['last_message']));
+        $title = !empty($r['inquiry_title']) ? (string)$r['inquiry_title'] : (string)$r['title'];
+        $last = str_replace('**', '', staffAcceptText($db, $r['inquiry_id'], $title, (string)($r['reference'] ?: 'INQ-' . str_pad((string)$r['id'], 4, '0', STR_PAD_LEFT)), (string)$r['last_message']));
         if ($last === '' && !empty($r['last_attachments'])) $last = 'Sent an attachment';
         return [
             'id'              => (int)$r['id'],
             'customer_id'     => (int)$r['customer_id'],
             'inquiry_id'      => $r['inquiry_id'] !== null ? (int)$r['inquiry_id'] : null,
             'reference'       => $r['reference'] ?: 'INQ-' . str_pad((string)$r['id'], 4, '0', STR_PAD_LEFT),
-            'subject'         => $r['title'],
+            'subject'         => $title,
+            'title'           => $title,
             'status'          => $r['status'],
             'customer_name'   => $name !== '' ? $name : 'Customer #' . $r['customer_id'],
             'customer_email'  => (string)($r['customer_email'] ?? ''),

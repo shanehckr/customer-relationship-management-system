@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/includes/Mail/EmailNotificationService.php';
+require_once __DIR__ . '/inquiry-common.php';
 
 function ensureBookingFeedbackSchema(AppDatabase $db): void {
     // Schema is provisioned centrally from database/catering_crm.sql.
@@ -131,7 +132,8 @@ function completeFinishedBookings(AppDatabase $db, string $crm = ''): void {
                 (string) ($booking['customer_name'] ?? '')
             );
             $ref = (string) ($booking['booking_ref'] ?: 'BK-' . str_pad((string) $bookingId, 4, '0', STR_PAD_LEFT));
-            $event = trim((string) ($booking['event_title'] ?? '')) !== '' ? trim((string) $booking['event_title']) : 'your event';
+            $event = trim((string) ($booking['event_title'] ?? '')) !== '' ? trim((string) $booking['event_title']) : 'your order';
+            $service = arrangementOrderLabel($booking['arrangement'] ?? '', $booking['event_title'] ?? '');
             EmailNotificationService::queue(
                 $db,
                 (int) $booking['customer_id'],
@@ -145,8 +147,9 @@ function completeFinishedBookings(AppDatabase $db, string $crm = ''): void {
                     'message' => 'Thank you for choosing Espinosilla\'s Kainan. We invite you to share feedback about your experience.',
                     'rows' => [
                         'Booking reference' => $ref,
-                        'Event name' => $event,
-                        'Event date' => !empty($booking['event_date']) ? date('F j, Y', strtotime((string) $booking['event_date'])) : '',
+                        'Service' => arrangementOrderLabel($booking['arrangement'] ?? '', $booking['event_title'] ?? ''),
+                        ...(arrangementCanonical((string)($booking['arrangement'] ?? '')) === 'on_site_catering' && trim((string)($booking['event_title'] ?? '')) !== '' ? ['Event name' => $event] : []),
+                        ucfirst(arrangementDateLabel($booking['arrangement'] ?? '')) => !empty($booking['event_date']) ? date('F j, Y', strtotime((string) $booking['event_date'])) : '',
                         'Status' => 'Completed',
                     ],
                     'button_text' => 'View My Bookings',
@@ -174,15 +177,16 @@ function completeFinishedBookings(AppDatabase $db, string $crm = ''): void {
             $claim->execute([date('Y-m-d H:i:s'), $bid]);
             if ($claim->rowCount() !== 1) continue;
             try {
-                $event = trim((string)($b['event_title'] ?? '')) !== '' ? trim((string)$b['event_title']) : 'your event';
+                $event = trim((string)($b['event_title'] ?? '')) !== '' ? trim((string)$b['event_title']) : 'your order';
+                $service = arrangementOrderLabel($b['arrangement'] ?? '', $b['event_title'] ?? '');
                 $first = trim((string)explode(' ', trim((string)($b['customer_name'] ?? '')))[0]);
                 $staff = trim((string)($b['assigned_staff'] ?? '')) !== '' ? trim((string)$b['assigned_staff']) : 'Catering team';
                 if (!empty($b['inquiry_id'])) {
                     $cs = $db->prepare("SELECT id FROM {$cv}cib_conversations WHERE inquiry_id = ? LIMIT 1");
                     $cs->execute([(int)$b['inquiry_id']]);
                     if ($conv = $cs->fetch()) {
-                        $text = 'Hello' . ($first !== '' ? ' ' . $first : '') . '! Thank you for trusting us with **' . $event . '**. '
-                              . 'We hope everything was perfect. Please take a moment to rate our service. Tap Rate Now below, '
+                        $text = 'Hello' . ($first !== '' ? ' ' . $first : '') . '! Thank you for choosing us for **' . $service . '**. '
+                              . 'We hope everything went well. Please take a moment to rate our service. Tap Rate Now below; '
                               . 'it helps us serve you and our future customers better.';
                         $at = date('Y-m-d H:i:s');
                         $db->prepare("INSERT INTO {$cv}cib_messages (conversation_id, sender_type, sender_name, message, attachments, created_at, feedback_booking_id) VALUES (?,?,?,?,NULL,?,?)")
@@ -195,9 +199,9 @@ function completeFinishedBookings(AppDatabase $db, string $crm = ''): void {
                     notifySend($db, [
                         'type' => 'deal', 'kind' => 'booking', 'ref' => $ref,
                         'title' => 'Feedback requested',
-                        'message' => 'Feedback requested from ' . ($b['customer_name'] ?: 'the customer') . ' for ' . $event . ' (' . $ref . ').',
+                        'message' => 'Feedback requested from ' . ($b['customer_name'] ?: 'the customer') . ' for the ' . arrangementServiceLabel($b['arrangement'] ?? '', $b['event_title'] ?? '') . ' (' . $ref . ').',
                         'user_ids' => [(int)$b['customer_id']],
-                        'customer' => ['title' => 'How was your event?', 'message' => 'Thank you for choosing us! Please rate your experience for ' . $event . '.'],
+                        'customer' => ['title' => arrangementCanonical((string)($b['arrangement'] ?? '')) === 'on_site_catering' ? 'How was our catering service?' : 'How was your order?', 'message' => 'Thank you for choosing us! Please rate your experience with ' . $service . '.'],
                     ]);
                 }
             } catch (Throwable $e) {
@@ -245,7 +249,8 @@ function remindOverdueBalances(AppDatabase $db): void {
                 ? (float)$b['remaining_balance']
                 : max(0.0, (float)($b['quotation_amount'] ?? 0) - (float)($b['amount_paid'] ?? 0));
             $money = function_exists('quotePeso') ? quotePeso($balance) : 'PHP ' . number_format($balance, 2);
-            $event = trim((string)($b['event_title'] ?? '')) !== '' ? trim((string)$b['event_title']) : 'the event';
+            $event = trim((string)($b['event_title'] ?? '')) !== '' ? trim((string)$b['event_title']) : 'the order';
+            $service = arrangementOrderLabel($b['arrangement'] ?? '', $b['event_title'] ?? '');
             $ref = $b['booking_ref'] ?: 'BK-' . str_pad((string)$bid, 4, '0', STR_PAD_LEFT);
             $ids = [(int)$b['customer_id']];
             if (!empty($b['assigned_staff_id'])) $ids[] = (int)$b['assigned_staff_id'];
@@ -253,9 +258,9 @@ function remindOverdueBalances(AppDatabase $db): void {
                 notifySend($db, [
                     'type' => 'deal', 'kind' => 'booking', 'ref' => $ref,
                     'title' => 'Unpaid balance',
-                    'message' => ($b['customer_name'] ?: 'The customer') . ' still owes ' . $money . ' for ' . $event . ' (' . $ref . '). The event date has passed.',
+                    'message' => ($b['customer_name'] ?: 'The customer') . ' still owes ' . $money . ' for the ' . arrangementServiceLabel($b['arrangement'] ?? '', $b['event_title'] ?? '') . ' (' . $ref . '). The scheduled service date has passed.',
                     'user_ids' => $ids,
-                    'customer' => ['title' => 'Balance still unpaid', 'message' => 'Your remaining balance of ' . $money . ' for ' . $event . ' is still unpaid. Please settle it as soon as you can.'],
+                    'customer' => ['title' => 'Balance still unpaid', 'message' => 'Your remaining balance of ' . $money . ' for ' . $service . ' is still unpaid. Please settle it as soon as you can.'],
                 ]);
             } catch (Throwable $e) {
                 $db->prepare('UPDATE bookings SET balance_reminded_at = NULL WHERE booking_id = ?')->execute([$bid]);   // try again next time

@@ -89,7 +89,7 @@
 
 <!-- ==========================================================================
      NEW CATERING INQUIRY  (opens from "+ Add Inquiry")
-     4 steps: 1 Menu & Dishes  2 Event Details  3 Additional Info  4 Review & Submit
+     5 steps: 1 Service Arrangement  2 Menu & Dishes  3 Event Details  4 Additional Info  5 Review & Submit
      The ID does NOT start with "add" on purpose, so the shared pages.js modal code leaves it alone.
      Behavior: js-InAllPages/customer-inquiry-form.js    Styles: css-InAllPages/customer-inquiry-form.css
      ========================================================================== -->
@@ -103,8 +103,8 @@
         <!-- Header -->
         <header class="iw-header">
           <div>
-            <p class="iw-eyebrow">New Catering Inquiry</p>
-            <h2 class="iw-title" id="iwTitle" tabindex="-1">Menu &amp; Dishes</h2>
+            <p class="iw-eyebrow" id="iwEyebrow">New Catering Inquiry</p>
+            <h2 class="iw-title" id="iwTitle" tabindex="-1">Service Arrangement</h2>
           </div>
           <button type="button" class="iw-close" id="iwClose" aria-label="Close">
             <i class="bi bi-x-lg" aria-hidden="true"></i>
@@ -115,39 +115,71 @@
         <ol class="iw-stepper" aria-label="Inquiry steps">
           <li class="iw-step is-current" data-iw-node="1" aria-current="step">
             <span class="iw-node">1</span>
-            <span class="iw-step-label">Menu &amp; Dishes<span class="visually-hidden"> (current step)</span></span>
+            <span class="iw-step-label">Service Arrangement<span class="visually-hidden"> (current step)</span></span>
           </li>
           <li class="iw-step is-todo" data-iw-node="2">
             <span class="iw-node">2</span>
-            <span class="iw-step-label">Event Details<span class="visually-hidden"> (upcoming)</span></span>
+            <span class="iw-step-label">Menu &amp; Dishes<span class="visually-hidden"> (upcoming)</span></span>
           </li>
           <li class="iw-step is-todo" data-iw-node="3">
             <span class="iw-node">3</span>
-            <span class="iw-step-label">Additional Info<span class="visually-hidden"> (upcoming)</span></span>
+            <span class="iw-step-label">Event Details<span class="visually-hidden"> (upcoming)</span></span>
           </li>
           <li class="iw-step is-todo" data-iw-node="4">
             <span class="iw-node">4</span>
+            <span class="iw-step-label">Additional Info<span class="visually-hidden"> (upcoming)</span></span>
+          </li>
+          <li class="iw-step is-todo" data-iw-node="5">
+            <span class="iw-node">5</span>
             <span class="iw-step-label">Review &amp; Submit<span class="visually-hidden"> (upcoming)</span></span>
           </li>
         </ol>
 
         <div class="iw-body" id="iwBody">
 
-          <!-- ================= STEP 1: MENU & DISHES ================= -->
-          <section class="iw-panel iw-menu-step" data-iw-step="1">
+          <!-- ================= STEP 1: SERVICE ARRANGEMENT ================= -->
+          <section class="iw-panel" data-iw-step="1">
+            <div class="iw-field iw-arrangement-field">
+              <p class="iw-label" id="iwArrangementLabel">Choose a service arrangement</p>
+              <p class="iw-arrangement-subtitle">Select how you would like to receive our catering service.</p>
+              <input type="hidden" id="iwArrangement" name="arrangement" value="">
+              <div class="iw-arrangement-grid" id="iwArrangementCards" role="group"
+                   aria-labelledby="iwArrangementLabel" aria-describedby="iwErrArrangement">
+                <button type="button" class="iw-arrangement-card" data-iw-arrangement="Customer Pickup" aria-pressed="false">
+                  <span class="iw-arrangement-indicator" aria-hidden="true"><i class="bi bi-check-lg"></i></span>
+                  <i class="bi bi-shop-window iw-arrangement-icon" aria-hidden="true"></i>
+                  <span class="iw-arrangement-title">Pickup</span>
+                  <span class="iw-arrangement-description">Collect your order from Espinosilla's Kainan.</span>
+                </button>
+                <button type="button" class="iw-arrangement-card" data-iw-arrangement="Delivery" aria-pressed="false">
+                  <span class="iw-arrangement-indicator" aria-hidden="true"><i class="bi bi-check-lg"></i></span>
+                  <i class="bi bi-truck iw-arrangement-icon" aria-hidden="true"></i>
+                  <span class="iw-arrangement-title">Delivery</span>
+                  <span class="iw-arrangement-description">Have your order delivered to your specified address.</span>
+                </button>
+                <button type="button" class="iw-arrangement-card" data-iw-arrangement="Buffet with setup" aria-pressed="false">
+                  <span class="iw-arrangement-indicator" aria-hidden="true"><i class="bi bi-check-lg"></i></span>
+                  <i class="bi bi-egg-fried iw-arrangement-icon" aria-hidden="true"></i>
+                  <span class="iw-arrangement-title">Catering</span>
+                  <span class="iw-arrangement-description">Let us set up and serve food at your event venue.</span>
+                </button>
+              </div>
+              <p class="iw-error" id="iwErrArrangement" hidden></p>
+            </div>
+          </section>
+
+          <!-- ================= STEP 2: MENU & DISHES ================= -->
+          <section class="iw-panel iw-menu-step" data-iw-step="2">
             <div class="iw-food-column">
               <div class="iw-food-heading">
                 <h3 class="iw-h3">Food Menu</h3>
                 <p class="iw-error" id="iwErrDishes" role="alert" hidden></p>
               </div>
-              <nav class="iw-category-tabs" aria-label="Menu categories">
+              <nav class="iw-category-tabs" id="iwCategoryTabs" aria-label="Menu categories">
                 <button type="button" class="iw-category-tab is-active" data-iw-category="All Menu" aria-pressed="true"><i class="bi bi-grid" aria-hidden="true"></i>All Menu</button>
-                <button type="button" class="iw-category-tab" data-iw-category="Lechon" aria-pressed="false"><i class="bi bi-piggy-bank" aria-hidden="true"></i>Lechon</button>
-                <button type="button" class="iw-category-tab" data-iw-category="Bilao" aria-pressed="false"><i class="bi bi-basket" aria-hidden="true"></i>Bilao</button>
-                <button type="button" class="iw-category-tab" data-iw-category="Viands" aria-pressed="false"><i class="bi bi-egg-fried" aria-hidden="true"></i>Viands</button>
               </nav>
               <div class="iw-menu" id="iwMenu" aria-live="polite">
-                <p class="iw-menu-state" id="iwMenuState">Loading menu...</p>
+                <p class="iw-menu-state" id="iwMenuState">Select a service arrangement to view the menu.</p>
               </div>
             </div>
             <aside class="iw-selected-panel" aria-labelledby="iwSelectedTitle">
@@ -157,41 +189,21 @@
             </aside>
           </section>
 
-          <!-- ================= STEP 2: EVENT DETAILS ================= -->
-          <section class="iw-panel" data-iw-step="2" hidden>
-            <div class="iw-field">
+          <!-- ================= STEP 3: EVENT DETAILS ================= -->
+          <section class="iw-panel" data-iw-step="3" hidden>
+            <div class="iw-field" id="iwEventNameField">
               <label class="iw-label" for="iwEventName">Event name</label>
               <input class="iw-input" id="iwEventName" name="event_name" type="text" maxlength="100"
-                     placeholder="e.g. Company Anniversary Dinner" autocomplete="off" required>
+                     placeholder="e.g. Company Anniversary Dinner" autocomplete="off" disabled>
               <p class="iw-error" id="iwErrEventName" hidden></p>
             </div>
 
             <div class="iw-grid-2 iw-grid-1">
               <div class="iw-field">
-                <label class="iw-label" for="iwEventDate">Event date</label>
+                <label class="iw-label" id="iwEventDateLabel" for="iwEventDate">Event date</label>
                 <input class="iw-input" id="iwEventDate" name="event_date" type="date" required>
                 <p class="iw-error" id="iwErrEventDate" hidden></p>
               </div>
-            </div>
-
-            <div class="iw-field">
-              <label class="iw-label" id="iwArrangementLabel" for="iwArrangementToggle">Service arrangement</label>
-              <div class="dropdown iw-dropdown">
-                <input type="hidden" id="iwArrangement" name="arrangement" value="">
-                <button type="button" class="custom-dropdown-toggle iw-dd-toggle" id="iwArrangementToggle"
-                        data-bs-toggle="dropdown" data-bs-display="static"
-                        aria-haspopup="listbox" aria-expanded="false" aria-describedby="iwErrArrangement">
-                  <span class="iw-dd-value">Select service arrangement</span>
-                  <i class="bi bi-chevron-down iw-select-icon" aria-hidden="true"></i>
-                </button>
-                <ul class="dropdown-menu custom-dropdown-menu" role="listbox" aria-labelledby="iwArrangementLabel">
-                  <li><button type="button" class="dropdown-item custom-dropdown-item" role="option" data-value="" aria-selected="true" disabled>Select service arrangement</button></li>
-                  <li><button type="button" class="dropdown-item custom-dropdown-item" role="option" data-value="Customer Pickup" aria-selected="false">Customer Pickup</button></li>
-                  <li><button type="button" class="dropdown-item custom-dropdown-item" role="option" data-value="Delivery" aria-selected="false">Food Delivery</button></li>
-                  <li><button type="button" class="dropdown-item custom-dropdown-item" role="option" data-value="Buffet with setup" aria-selected="false">On-site Catering</button></li>
-                </ul>
-              </div>
-              <p class="iw-error" id="iwErrArrangement" hidden></p>
             </div>
 
             <div class="iw-arrangement-fields" id="iwArrangementFields" hidden>
@@ -319,8 +331,8 @@
             </div>
           </section>
 
-          <!-- ================= STEP 3: ADDITIONAL INFO ================= -->
-          <section class="iw-panel" data-iw-step="3" hidden>
+          <!-- ================= STEP 4: ADDITIONAL INFO ================= -->
+          <section class="iw-panel" data-iw-step="4" hidden>
             <div class="iw-info-layout">
               <div class="iw-field">
                 <label class="iw-label" for="iwNotes">Dietary requirements or allergies
@@ -337,8 +349,8 @@
             </div>
           </section>
 
-          <!-- ================= STEP 4: REVIEW & SUBMIT ================= -->
-          <section class="iw-panel" data-iw-step="4" hidden>
+          <!-- ================= STEP 5: REVIEW & SUBMIT ================= -->
+          <section class="iw-panel" data-iw-step="5" hidden>
             <div class="iw-callout">
               <span class="iw-callout-icon"><i class="bi bi-check-lg" aria-hidden="true"></i></span>
               <div>
@@ -351,8 +363,8 @@
               <section class="iw-review iw-review-event">
                 <h4 class="iw-review-title">Event Information</h4>
                 <dl class="iw-review-event-grid">
-                  <div><dt>Event Name</dt><dd id="iwRvEvent"></dd></div>
-                  <div><dt>Event Date</dt><dd id="iwRvDate"></dd></div>
+                  <div id="iwRvEventField"><dt>Event Name</dt><dd id="iwRvEvent"></dd></div>
+                  <div><dt id="iwRvDateLabel">Event Date</dt><dd id="iwRvDate"></dd></div>
                   <div><dt>Service Arrangement</dt><dd id="iwRvService"></dd></div>
                 </dl>
               </section>
@@ -382,7 +394,10 @@
                   <aside class="iw-pricing-summary" aria-label="Pricing Summary">
                     <h5>Pricing Summary</h5>
                     <div class="iw-pricing-row"><span>Menu Subtotal</span><strong id="iwRvMenuSubtotal"></strong></div>
+                    <div class="iw-pricing-row" id="iwRvCurrentQuotationRow" hidden><span>Current Quotation Total</span><strong id="iwRvCurrentQuotation"></strong></div>
+                    <div class="iw-pricing-row" id="iwRvServiceFeeRow" hidden><span>Estimated Service Charge</span><strong id="iwRvServiceFee"></strong></div>
                     <div class="iw-pricing-row iw-pricing-total"><span>Estimated Total</span><strong id="iwRvEstimatedTotal"></strong></div>
+                    <div class="iw-pricing-row iw-pricing-total" id="iwRvRevisedEstimateRow" hidden><span>Revised Estimated Total</span><strong id="iwRvRevisedEstimate"></strong></div>
                     <p>Final pricing, including any applicable service fees, will be confirmed in your quotation.</p>
                   </aside>
                 </div>
@@ -405,7 +420,7 @@
           <button type="button" class="iw-btn-ghost" id="iwBack">Cancel</button>
           <div class="iw-footer-right">
             <div class="iw-estimate" id="iwFooterEstimate"><span>Estimated Subtotal:</span><strong id="iwSubtotal">₱0</strong></div>
-          <button type="button" class="iw-btn-primary" id="iwNext">Continue <i class="bi bi-arrow-right" aria-hidden="true"></i></button>
+            <button type="button" class="iw-btn-primary" id="iwNext" disabled>Continue <i class="bi bi-arrow-right" aria-hidden="true"></i></button>
           </div>
         </footer>
 

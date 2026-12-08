@@ -67,30 +67,56 @@ if (isset($_SESSION['user_id'])) {
     }
 }
 
-// Kick out sessions whose account was deleted (for example from another device).
-if (isset($_SESSION['user_id']) && !defined('SESSION_NO_REDIRECT')) {
+// Revalidate every authenticated session against the current account. Inactive or
+// role-changed users must not keep the permissions cached at login time.
+if (isset($_SESSION['user_id'])) {
     try {
         require_once __DIR__ . '/config/database.php';   // gives $conn (mysqli)
-        $chk = $conn->prepare('SELECT deleted_at FROM users WHERE user_id = ? LIMIT 1');
+        $chk = $conn->prepare('SELECT u.deleted_at, u.account_status, u.role_id, r.role_name
+                               FROM users u JOIN roles r ON r.role_id = u.role_id
+                               WHERE u.user_id = ? LIMIT 1');
         $chkId = (int) $_SESSION['user_id'];
         $chk->bind_param('i', $chkId);
         $chk->execute();
         $acct = $chk->get_result()->fetch_assoc();
         $chk->close();
 
-        if (!$acct || $acct['deleted_at'] !== null) {
+        $sessionRoleName = strtolower(trim((string) ($_SESSION['role_name'] ?? '')));
+        $databaseRoleName = strtolower(trim((string) ($acct['role_name'] ?? '')));
+        $identityMatches = is_array($acct)
+            && is_int($_SESSION['user_id'])
+            && isset($_SESSION['role_id'], $_SESSION['role_name'])
+            && is_int($_SESSION['role_id'])
+            && is_string($_SESSION['role_name'])
+            && (int) $acct['role_id'] === $_SESSION['role_id']
+            && $databaseRoleName !== ''
+            && hash_equals($databaseRoleName, $sessionRoleName);
+
+        if (!$acct || $acct['deleted_at'] !== null || $acct['account_status'] !== 'Active' || !$identityMatches) {
             $_SESSION = [];
             session_regenerate_id(true);
+            $_SESSION['session_expired'] = true;
             if (defined('SESSION_API')) {
                 http_response_code(401);
                 header('Content-Type: application/json; charset=utf-8');
-                echo json_encode(['success' => false, 'message' => 'Please log in again.', 'code' => 'session_expired'], JSON_UNESCAPED_UNICODE);
+                echo json_encode(['success' => false, 'message' => 'Your session is no longer authorized. Please log in again.', 'code' => 'session_expired'], JSON_UNESCAPED_UNICODE);
                 exit;
             }
-            header('Location: login.php');
-            exit;
+            if (!defined('SESSION_NO_REDIRECT')) {
+                header('Location: login.php');
+                exit;
+            }
+            // Public reset/signup/logout flows may continue as a logged-out visitor.
         }
     } catch (Throwable $e) {
-        error_log('session-init deleted-account check skipped: ' . $e->getMessage());   // never lock everyone out because of a DB hiccup
+        error_log('session-init account authorization check failed: ' . $e->getMessage());
+        http_response_code(503);
+        if (defined('SESSION_API')) {
+            header('Content-Type: application/json; charset=utf-8');
+            echo json_encode(['success' => false, 'message' => 'Unable to verify your account. Please try again.', 'code' => 'authorization_unavailable'], JSON_UNESCAPED_UNICODE);
+        } else {
+            echo 'Unable to verify your account. Please try again.';
+        }
+        exit;
     }
 }

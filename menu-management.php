@@ -10,6 +10,7 @@ declare(strict_types=1);
  *   POST ?action=edit    Admin / Manager   multipart: menu_item_id + the same fields (photo is optional)
  *   POST ?action=delete  Admin / Manager   archive item; form: menu_item_id
  *   POST ?action=restore Admin / Manager   restore archived item; form: menu_item_id
+ *   POST ?action=permanent-delete Admin / Manager permanently delete an unreferenced archived item
  *
  * Database structure is provisioned centrally from database/catering_crm.sql.
  *
@@ -28,7 +29,17 @@ require_once __DIR__ . '/session-init.php';
 header("Content-Type: application/json; charset=utf-8");
 header("Cache-Control: no-store");
 
-const MENU_CATEGORIES = ["Lechon", "Bilao", "Viands"];
+const MENU_CATEGORIES = [
+    "Solo Orders",
+    "Chicken Wings",
+    "Chicken Inasal",
+    "Fried Chicken with Rice",
+    "Best Sellers",
+    "Silog Meals",
+    "Bilao",
+    "Party Trays",
+    "Lechon"
+];
 const MENU_UPLOAD_DIR = __DIR__ . "/uploads/menu/";
 const MENU_UPLOAD_URL = "uploads/menu/";
 const MENU_MAX_PHOTO_BYTES = 5 * 1024 * 1024;
@@ -131,6 +142,26 @@ function menu_item_json(array $row, array $tiers = []): array
         "status" => $row["status"] ?? "Active",
         "tiers" => $tiers
     ];
+}
+
+function menu_categories_for_rows(array $rows): array
+{
+    $present = [];
+    foreach ($rows as $row) {
+        $category = trim((string) ($row["category"] ?? ""));
+        if ($category !== "") {
+            $present[$category] = true;
+        }
+    }
+
+    $categories = array_values(array_filter(
+        MENU_CATEGORIES,
+        static fn(string $category): bool => isset($present[$category])
+    ));
+    $otherCategories = array_values(array_diff(array_keys($present), MENU_CATEGORIES));
+    sort($otherCategories, SORT_NATURAL | SORT_FLAG_CASE);
+
+    return array_merge($categories, $otherCategories);
 }
 
 function menu_base_price(string $displayPrice): ?float
@@ -338,13 +369,46 @@ try {
 
     // ---------- LIST ----------
     if ($_SERVER["REQUEST_METHOD"] === "GET" && $action === "list") {
-        $result = $conn->query(
-            "SELECT menu_item_id, item_name, category, display_price, serving_specs, photo_path, status
-             FROM menu_items
-             WHERE status = 'Active' AND category IN ('Lechon', 'Bilao', 'Viands')
-             ORDER BY FIELD(category, 'Lechon', 'Bilao', 'Viands'), menu_item_id ASC"
-        );
-        $rows = $result->fetch_all(MYSQLI_ASSOC);
+        $customerAudience = ($_GET["audience"] ?? "") === "customer";
+        $arrangement = trim((string) ($_GET["arrangement"] ?? ""));
+
+        if ($customerAudience) {
+            if ($arrangement === "" || preg_match('/pickup|delivery/i', $arrangement)) {
+                $categories = MENU_CATEGORIES;
+            } elseif (preg_match('/buffet|catering|on[_ -]?site/i', $arrangement)) {
+                $categories = ["Bilao", "Party Trays", "Lechon"];
+            } else {
+                respond(400, ["success" => false, "message" => "Choose a valid service arrangement."]);
+            }
+
+            $placeholders = implode(",", array_fill(0, count($categories), "?"));
+            $stmt = $conn->prepare(
+                "SELECT menu_item_id, item_name, category, display_price, serving_specs, photo_path, status
+                 FROM menu_items
+                 WHERE status = 'Active'
+                   AND category IN ($placeholders)
+                   AND LOWER(category) NOT LIKE '%unli%'
+                   AND LOWER(item_name) NOT LIKE '%unli rice%'
+                   AND LOWER(item_name) NOT LIKE '%unli soup%'
+                 ORDER BY FIELD(category, 'Solo Orders', 'Chicken Wings', 'Chicken Inasal',
+                     'Fried Chicken with Rice', 'Best Sellers', 'Silog Meals', 'Bilao', 'Party Trays', 'Lechon'),
+                     menu_item_id ASC"
+            );
+            $types = str_repeat("s", count($categories));
+            $stmt->bind_param($types, ...$categories);
+            $stmt->execute();
+            $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        } else {
+            $result = $conn->query(
+                "SELECT menu_item_id, item_name, category, display_price, serving_specs, photo_path, status
+                 FROM menu_items
+                 WHERE status = 'Active'
+                 ORDER BY FIELD(category, 'Solo Orders', 'Chicken Wings', 'Chicken Inasal',
+                     'Fried Chicken with Rice', 'Best Sellers', 'Silog Meals', 'Bilao', 'Party Trays', 'Lechon'),
+                     menu_item_id ASC"
+            );
+            $rows = $result->fetch_all(MYSQLI_ASSOC);
+        }
         $tiersById = $tiersReady ? menu_load_tiers($conn, array_column($rows, "menu_item_id")) : [];
         $items = array_map(
             fn(array $row): array => menu_item_json($row, $tiersById[(int) $row["menu_item_id"]] ?? []),
@@ -354,7 +418,7 @@ try {
         respond(200, [
             "success" => true,
             "items" => $items,
-            "categories" => MENU_CATEGORIES,
+            "categories" => menu_categories_for_rows($rows),
             "can_manage" => $canManage,
             "csrf_token" => $canManage ? $_SESSION["menu_csrf_token"] : ""
         ]);
@@ -368,8 +432,10 @@ try {
         $result = $conn->query(
             "SELECT menu_item_id, item_name, category, display_price, serving_specs, photo_path, status
              FROM menu_items
-             WHERE status = 'Archived' AND category IN ('Lechon', 'Bilao', 'Viands')
-             ORDER BY FIELD(category, 'Lechon', 'Bilao', 'Viands'), menu_item_id ASC"
+             WHERE status = 'Archived'
+             ORDER BY FIELD(category, 'Solo Orders', 'Chicken Wings', 'Chicken Inasal',
+                 'Fried Chicken with Rice', 'Best Sellers', 'Silog Meals', 'Bilao', 'Party Trays', 'Lechon'),
+                 category ASC, menu_item_id ASC"
         );
         $rows = $result->fetch_all(MYSQLI_ASSOC);
         $tiersById = $tiersReady ? menu_load_tiers($conn, array_column($rows, "menu_item_id")) : [];
@@ -381,7 +447,7 @@ try {
         respond(200, [
             "success" => true,
             "items" => $items,
-            "categories" => MENU_CATEGORIES,
+            "categories" => menu_categories_for_rows($rows),
             "can_manage" => true,
             "csrf_token" => $_SESSION["menu_csrf_token"]
         ]);
@@ -392,7 +458,7 @@ try {
         menu_require_manager($canManage);
 
         $name = menu_text("item_name", 150, "Item name");
-        $category = menu_text("category", 40, "Category");
+        $category = menu_text("category", 50, "Category");
         $price = trim((string) ($_POST["display_price"] ?? ""));
         $specs = trim((string) ($_POST["serving_specs"] ?? ""));
         if (mb_strlen($specs, "UTF-8") > 255) respond(400, ["success" => false, "message" => "Serving / PAX specs must be at most 255 characters."]);
@@ -400,9 +466,6 @@ try {
             respond(400, ["success" => false, "message" => "Choose a valid category."]);
         }
         $tiers = menu_read_tiers();          // validate BEFORE the photo is saved
-        // Every category can use portion tiers. Lechon and Viands need at least one;
-        // Bilao may use tiers too, or a single item price when it has no tiers.
-        if ($category !== "Bilao" && !$tiers) respond(400, ["success" => false, "message" => "Add at least one pricing tier."]);
         if (!$tiers && $price === "") respond(400, ["success" => false, "message" => "Add a pricing tier or enter an item price."]);
         if ($tiers) {
             $tierPrices = array_column($tiers, "price");
@@ -446,7 +509,7 @@ try {
 
         $id = (int) ($_POST["menu_item_id"] ?? 0);
         $name = menu_text("item_name", 150, "Item name");
-        $category = menu_text("category", 40, "Category");
+        $category = menu_text("category", 50, "Category");
         $price = trim((string) ($_POST["display_price"] ?? ""));
         $specs = trim((string) ($_POST["serving_specs"] ?? ""));
         if (mb_strlen($specs, "UTF-8") > 255) respond(400, ["success" => false, "message" => "Serving / PAX specs must be at most 255 characters."]);
@@ -466,9 +529,6 @@ try {
         }
 
         $tiers = menu_read_tiers();          // validate BEFORE the photo is saved
-        // Every category can use portion tiers. Lechon and Viands need at least one;
-        // Bilao may use tiers too, or a single item price when it has no tiers.
-        if ($category !== "Bilao" && !$tiers) respond(400, ["success" => false, "message" => "Add at least one pricing tier."]);
         if (!$tiers && $price === "") respond(400, ["success" => false, "message" => "Add a pricing tier or enter an item price."]);
         if ($tiers) {
             $tierPrices = array_column($tiers, "price");
@@ -536,6 +596,71 @@ try {
         $stmt->execute();
         if ($stmt->affected_rows < 1) respond(404, ["success" => false, "message" => "Archived menu item not found."]);
         respond(200, ["success" => true, "message" => "Menu item restored."]);
+    }
+
+    // ---------- PERMANENT DELETE (only safe, unreferenced archived items) ----------
+    if ($action === "permanent-delete") {
+        menu_require_manager($canManage);
+        $id = (int) ($_POST["menu_item_id"] ?? 0);
+        if ($id < 1) {
+            respond(400, ["success" => false, "message" => "Archived menu item not found."]);
+        }
+
+        $conn->begin_transaction();
+        $find = $conn->prepare(
+            "SELECT status FROM menu_items WHERE menu_item_id = ? FOR UPDATE"
+        );
+        $find->bind_param("i", $id);
+        $find->execute();
+        $item = $find->get_result()->fetch_assoc();
+        if (!$item) {
+            $conn->rollback();
+            respond(404, ["success" => false, "message" => "Archived menu item not found."]);
+        }
+        if ($item["status"] !== "Archived") {
+            $conn->rollback();
+            respond(409, ["success" => false, "message" => "Only archived menu items can be permanently deleted."]);
+        }
+
+        $references = $conn->prepare(
+            "SELECT
+                (SELECT COUNT(*) FROM inquiry_items WHERE menu_item_id = ?) AS inquiry_items,
+                (SELECT COUNT(*) FROM quotation_items WHERE menu_item_id = ?) AS quotation_items,
+                (SELECT COUNT(*) FROM booking_items WHERE menu_item_id = ?) AS booking_items,
+                (SELECT COUNT(*) FROM leads
+                 WHERE menu_item_ids REGEXP CONCAT('(^|[^0-9])', ?, '([^0-9]|$)')) AS lead_menu_ids"
+        );
+        $references->bind_param("iiii", $id, $id, $id, $id);
+        $references->execute();
+        $referenceCounts = $references->get_result()->fetch_assoc();
+        if (
+            (int) $referenceCounts["inquiry_items"] > 0
+            || (int) $referenceCounts["quotation_items"] > 0
+            || (int) $referenceCounts["booking_items"] > 0
+            || (int) $referenceCounts["lead_menu_ids"] > 0
+        ) {
+            $conn->rollback();
+            respond(409, [
+                "success" => false,
+                "message" => "This archived menu item is referenced by historical records and cannot be permanently deleted."
+            ]);
+        }
+
+        $deleteTiers = $conn->prepare("DELETE FROM menu_item_tiers WHERE menu_item_id = ?");
+        $deleteTiers->bind_param("i", $id);
+        $deleteTiers->execute();
+
+        $deleteItem = $conn->prepare(
+            "DELETE FROM menu_items WHERE menu_item_id = ? AND status = 'Archived'"
+        );
+        $deleteItem->bind_param("i", $id);
+        $deleteItem->execute();
+        if ($deleteItem->affected_rows !== 1) {
+            throw new RuntimeException("The archived menu item could not be deleted.");
+        }
+        $conn->commit();
+
+        respond(200, ["success" => true, "message" => "Archived menu item permanently deleted."]);
     }
 
     respond(400, ["success" => false, "message" => "Unknown action."]);

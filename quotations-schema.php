@@ -282,7 +282,7 @@ function quotesByInquiry(AppDatabase $db, array $inquiryIds, bool $forCustomer =
     $ids = array_values(array_unique(array_filter(array_map('intval', $inquiryIds))));
     if (!$ids) return [];
     $in = implode(',', array_fill(0, count($ids), '?'));
-    $where = "WHERE q.inquiry_id IN ($in)" . ($forCustomer ? " AND q.status <> 'Draft'" : '') . " ORDER BY q.inquiry_id, q.version DESC";
+    $where = "WHERE q.inquiry_id IN ($in)" . ($forCustomer ? " AND q.status <> 'Draft'" : '') . " ORDER BY q.inquiry_id, q.version DESC, q.quotation_id DESC";
     try {
         $st = $db->prepare("SELECT q.*, l.event_name FROM quotations q LEFT JOIN leads l ON l.`" . quoteLeadPk($db) . "` = q.inquiry_id $where");
         $st->execute($ids);
@@ -312,9 +312,24 @@ function quoteAttach(array $record, ?array $quote): array {
     return $record;
 }
 
+/** Most recent customer change request awaiting a revised quotation; kept on its original quote version. */
+function pendingRevisionForInquiry(AppDatabase $db, int $inquiryId): ?array {
+    if ($inquiryId < 1) return null;
+    $st = $db->prepare("SELECT qv.revision_reason
+        FROM quotations q JOIN quotation_versions qv ON qv.quotation_id = q.quotation_id AND qv.version_number = q.version
+        WHERE q.inquiry_id = ? AND JSON_VALID(qv.revision_reason)
+          AND JSON_UNQUOTE(JSON_EXTRACT(qv.revision_reason, '$.status')) = 'Pending review'
+        ORDER BY q.version DESC, q.quotation_id DESC LIMIT 1");
+    $st->execute([$inquiryId]);
+    $raw = $st->fetchColumn();
+    if (!is_string($raw) || $raw === '') return null;
+    $revision = json_decode($raw, true);
+    return is_array($revision) && ($revision['status'] ?? '') === 'Pending review' ? $revision : null;
+}
+
 /** The quotation a booking should be priced from: the newest one the customer can act on. */
 function quoteForBooking(AppDatabase $db, int $inquiryId): ?array {
-    $st = $db->prepare("SELECT * FROM quotations WHERE inquiry_id = ? AND status IN ('Accepted','Sent') ORDER BY version DESC LIMIT 1");
+    $st = $db->prepare("SELECT * FROM quotations WHERE inquiry_id = ? AND status IN ('Accepted','Sent') ORDER BY version DESC, quotation_id DESC LIMIT 1");
     $st->execute([$inquiryId]);
     $q = $st->fetch();
     return $q ? quoteHydrate($db, $q) : null;

@@ -3,11 +3,10 @@
  * customer-inquiries-api.php - called by customer-pages.js (IW_API)
  *   GET  ?action=list    -> { success, csrf_token, inquiries: [...] }   (the customer's own inquiries)
  *   POST ?action=create  -> saves the inquiry as an UNASSIGNED lead, so it shows up in Sales > Available Inquiries.
- *   POST ?action=quotation_respond -> quotation_id, decision = accept | decline | change (the customer answers a quotation;
- *                                     'change' = request changes, allowed while Sent or Accepted-but-unpaid, reason required)
- *                                     'decline' closes the inquiry as Declined.
+ *   POST ?action=quotation_respond -> quotation_id, decision = accept | decline
+ *   POST ?action=revision_submit   -> saves changed inquiry data against the existing inquiry and quotation version.
  *   POST ?action=cancel  -> inquiry_ref, reason (optional): the customer cancels her own inquiry BEFORE any quotation was sent
- *                           (closes it as Cancelled). Once a quotation was sent she declines it instead (Declined).
+ *                           (closes it as Cancelled). Once a quotation was sent she can cancel the quotation instead.
  */
 // Shared session setup: secure cookie settings + 30-minute inactivity timeout (replies 401 "session_expired" as JSON).
 define('SESSION_API', true);
@@ -19,8 +18,24 @@ require_once __DIR__ . '/notifications-helper.php';   // bell notifications (see
 require_once __DIR__ . '/booking-deadlines.php';        // CUSTOMER_MIN_DAYS_BEFORE_EVENT
 require_once __DIR__ . '/includes/Mail/EmailNotificationService.php';
 
-$customerId = (int)sessionFirst(['customer_id', 'user_id', 'id']);
-if (!$customerId) fail('Please log in again.', 401);
+$customerId = $_SESSION['user_id'] ?? 0;
+if (!is_int($customerId) || $customerId < 1) fail('Please log in again.', 401);
+
+// Bind every inquiry operation to the active database account, not session aliases
+// or identifiers supplied by the request.
+$identity = $db->prepare('SELECT u.account_status, u.role_id, r.role_name
+                          FROM users u JOIN roles r ON r.role_id = u.role_id
+                          WHERE u.user_id = ? LIMIT 1');
+$identity->execute([$customerId]);
+$account = $identity->fetch();
+if (!$account || $account['account_status'] !== 'Active') fail('Please log in again.', 401);
+if ((int)$account['role_id'] !== (int)($_SESSION['role_id'] ?? 0)
+    || strtolower(trim((string)$account['role_name'])) !== strtolower(trim((string)($_SESSION['role_name'] ?? '')))) {
+    fail('Your account permissions changed. Please log in again.', 401);
+}
+if (strtolower(trim((string)$account['role_name'])) !== 'customer') {
+    fail('You are not authorized to access customer inquiries.', 403);
+}
 
 $action = $_GET['action'] ?? '';
 $configuredPickupLocation = trim((string)($config['pickup_location'] ?? ''));
@@ -41,21 +56,54 @@ if ($action === 'list') {
         WHERE l.customer_id = ? ORDER BY l.created_at DESC, l.`$LEAD_PK` DESC");
     $st->execute([$customerId]);
     $rawLeads = $st->fetchAll();
+    // Structured inquiry_items are the authoritative menu, tier and quantity snapshot.
+    // Keep them separate from the legacy display-label enrichment below.
+    $savedItemsByLead = [];
+    $leadIds = array_values(array_unique(array_filter(array_map(static fn($lead) => (int)($lead[$LEAD_PK] ?? 0), $rawLeads))));
+    if ($leadIds) {
+        try {
+            $in = implode(',', array_fill(0, count($leadIds), '?'));
+            $itemsQuery = $db->prepare("SELECT lead_id, menu_item_id, tier_id, item_name_snapshot, tier_name_snapshot, quantity, estimated_unit_price
+                FROM inquiry_items WHERE lead_id IN ($in) ORDER BY inquiry_item_id ASC");
+            $itemsQuery->execute($leadIds);
+            foreach ($itemsQuery->fetchAll() as $item) {
+                $savedItemsByLead[(int)$item['lead_id']][] = [
+                    'menu_item_id' => (int)$item['menu_item_id'],
+                    'tier_id' => $item['tier_id'] === null ? null : (int)$item['tier_id'],
+                    'name' => (string)$item['item_name_snapshot'],
+                    'tier' => (string)($item['tier_name_snapshot'] ?? ''),
+                    'quantity' => (int)$item['quantity'],
+                    'unit_price' => (float)$item['estimated_unit_price'],
+                ];
+            }
+        } catch (Throwable $e) {
+            error_log('customer-inquiries-api: saved menu item lookup failed: ' . $e->getMessage());
+        }
+    }
     // Menu items with each dish's tier PAX ("25 PAX") from Menu Management, same lookup the staff pages use.
     $menuByLead = [];
     try {
         foreach (enrichLeads($db, $DB_CRM, $rawLeads) as $e) $menuByLead[(int)$e['lead_id']] = $e['menu_items'] ?? [];
     } catch (Throwable $e) { error_log('customer-inquiries-api: menu lookup failed: ' . $e->getMessage()); }
-    $rows = array_map(function ($l) use ($menuByLead) {
+    $rows = array_map(function ($l) use ($menuByLead, $savedItemsByLead) {
         $s = shapeLead($l);
         $s['decline_reason'] = (string)($l['decline_reason'] ?? '');
+        $s['menu_item_ids'] = !empty($l['menu_item_ids']) ? (json_decode((string)$l['menu_item_ids'], true) ?: []) : [];
         $s['menu_items'] = $menuByLead[(int)$s['lead_id']] ?? [];
+        $s['saved_menu_items'] = $savedItemsByLead[(int)$s['lead_id']] ?? [];
         return $s;
     }, $rawLeads);
     $quotes = quotesByInquiry($db, array_column($rows, 'lead_id'), true);   // customers never see Draft versions
     foreach ($rows as &$r) {
         $q = $quotes[(int)$r['lead_id']] ?? null;
         $r = quoteAttach($r, $q);
+        if ($q && !empty($q['quotation_id'])) {
+            $revisionState = $db->prepare('SELECT revision_reason FROM quotation_versions WHERE quotation_id = ? AND version_number = ? LIMIT 1');
+            $revisionState->execute([(int)$q['quotation_id'], max(1, (int)$q['version'])]);
+            $revisionRaw = $revisionState->fetchColumn();
+            $revisionData = is_string($revisionRaw) ? json_decode($revisionRaw, true) : null;
+            $r['quotation']['revision_pending'] = is_array($revisionData) && ($revisionData['status'] ?? '') === 'Pending review';
+        }
         // A booking is written only by the verified deposit webhook. Use its existence as
         // the confirmation source so list, detail header, and progress cannot disagree.
         $booking = $db->prepare("SELECT b.booking_id, b.booking_ref, b.booking_status, b.quotation_total, b.deposit_required, b.amount_paid, b.remaining_balance, b.payment_status, (SELECT p.amount FROM payments p WHERE p.booking_id = b.booking_id AND p.payment_type = 'DEPOSIT' AND p.payment_status = 'PAID' LIMIT 1) AS verified_deposit FROM bookings b WHERE b.inquiry_id = ? AND b.customer_id = ? LIMIT 1");
@@ -79,7 +127,8 @@ if ($action === 'list') {
     out(['success' => true, 'csrf_token' => $_SESSION['csrf_token'], 'inquiries' => $rows]);
 }
 
-if ($action === 'create') {
+if ($action === 'create' || $action === 'revision_submit') {
+    $isRevision = $action === 'revision_submit';
     if ($_SERVER['REQUEST_METHOD'] !== 'POST') fail('POST required.', 405);
     $token = $_SERVER['HTTP_X_CSRF_TOKEN'] ?? ($_POST['csrf_token'] ?? '');
     if (empty($_SESSION['csrf_token']) || !hash_equals($_SESSION['csrf_token'], (string)$token)) fail('Session expired. Refresh and try again.', 403);
@@ -94,6 +143,7 @@ if ($action === 'create') {
     $isDelivery = arrangementIsDelivery($arrangement);
     $isOnsite = arrangementHasPax($arrangement);
     if (!$isPickup && !$isDelivery && !$isOnsite) fail('Choose a valid catering arrangement.');
+    $inquiryTitle = arrangementInquiryTitle($arrangement, $eventName);
     $eventTimeIn = $isPickup ? $pick(['pickup_time', 'event_time']) : ($isDelivery ? $pick(['delivery_time', 'event_time']) : $pick(['event_time']));
     $delivery = [
         'barangay' => $pick(['delivery_barangay']),
@@ -115,18 +165,29 @@ if ($action === 'create') {
     $guestsInput = $pick(['expected_guests', 'guests', 'pax']);
     $dishes      = array_values(array_filter(array_map('trim', (array)($_POST['dishes'] ?? []))));
     $menuIds     = array_values(array_filter(array_map('trim', (array)($_POST['menu_item_ids'] ?? []))));
+    $revisionQuotationId = $isRevision ? (int)($_POST['revision_quotation_id'] ?? 0) : 0;
+    if ($isRevision && $revisionQuotationId < 1) fail('Choose the quotation you want to revise.', 400);
 
-    if ($eventName === '' || mb_strlen($eventName) > 160) fail('Enter the event name.');
+    if ($isOnsite) {
+        if ($eventName === '') fail('Enter the event name.');
+        if (mb_strlen($eventName) > 160) fail('Event name must be 160 characters or fewer.');
+    } else {
+        // The leads.event_name column is NOT NULL in existing installations; blank is the compatible
+        // representation for Pickup and Delivery, where the order is not tied to an event.
+        $eventName = '';
+    }
+    $dateLabel = $isPickup ? 'pickup date' : ($isDelivery ? 'delivery date' : 'event date');
+    $datePhrase = $isOnsite ? 'an event date' : 'a ' . $dateLabel;
     $d = DateTime::createFromFormat('Y-m-d', $eventDate);
-    if (!$d || $d->format('Y-m-d') !== $eventDate) fail('Choose a valid event date.');
-    if ($eventDate < date('Y-m-d')) fail('The event date cannot be in the past.');
+    if (!$d || $d->format('Y-m-d') !== $eventDate) fail('Choose a valid ' . $dateLabel . '.');
+    if ($eventDate < date('Y-m-d')) fail('The ' . $dateLabel . ' cannot be in the past.');
     // 9:00 PM submission cutoff: from 9 PM the 3-day date is closed (staff cannot finish the quotation before 11 PM), so the earliest is 4 days away
     $earliest = customerEarliestEventDate();
     if ($eventDate < $earliest) {
         $afterCutoff = (int)date('G') >= CUSTOMER_SUBMIT_CUTOFF_HOUR;
         fail($afterCutoff
-            ? 'Inquiries sent at or after 9:00 PM need an event date at least ' . (CUSTOMER_MIN_DAYS_BEFORE_EVENT + 1) . ' days from today (earliest: ' . date('M j, Y', strtotime($earliest)) . ').'
-            : 'Please choose an event date at least ' . CUSTOMER_MIN_DAYS_BEFORE_EVENT . ' days from today (earliest: ' . date('M j, Y', strtotime($earliest)) . ').');
+            ? 'Inquiries sent at or after 9:00 PM need ' . $datePhrase . ' at least ' . (CUSTOMER_MIN_DAYS_BEFORE_EVENT + 1) . ' days from today (earliest: ' . date('M j, Y', strtotime($earliest)) . ').'
+            : 'Please choose ' . $datePhrase . ' at least ' . CUSTOMER_MIN_DAYS_BEFORE_EVENT . ' days from today (earliest: ' . date('M j, Y', strtotime($earliest)) . ').');
     }
     if ($isPickup) {
         if ($configuredPickupLocation === '') fail('Customer pickup is not configured. Please contact us before submitting a pickup inquiry.');
@@ -181,25 +242,60 @@ if ($action === 'create') {
     $name = sessionFirst(['customer_name', 'user_name', 'name', 'full_name']);
     $email = sessionFirst(['email', 'user_email']);
     try {
+      if (!$isRevision) {
         // the customer's account lives in the users table; its email is saved on the inquiry so we can email them later
         $upk = usersPk($db, $DB_CRM);
         $c = $db->prepare("SELECT email FROM `$DB_CRM`.users WHERE `$upk` = ?");
         $c->execute([$customerId]);
         if ($row = $c->fetch()) { $email = trim((string)$row['email']) !== '' ? trim((string)$row['email']) : $email; }
+      }
     } catch (Throwable $e) { error_log('create inquiry: could not read the users table: ' . $e->getMessage()); }
     if ($name === '') $name = 'Customer #' . $customerId;
 
     $db->beginTransaction();
     try {
-        $ref = 'INQ-' . bin2hex(random_bytes(10));
-        $db->prepare("INSERT INTO leads (inquiry_reference, inquiry_ref, event_name, event_date, event_time, event_location, delivery_details, arrangement, stage, assigned_staff_id,
-                customer_id, customer_name, customer_email, package, dishes, menu_item_ids, notes, expected_guests, created_at)
-            VALUES (?,?,?,?,?,?,?,?,?,NULL,?,?,?,?,?,?,?,?,?)")
-           ->execute([$ref, $ref, $eventName, $eventDate, $eventTime, $location, $arrangementJson, arrangementCanonical($arrangement), STAGE_NEW, $customerId, $name, $email, $package,
-                      json_encode($dishes, JSON_UNESCAPED_UNICODE), json_encode($menuIds), $notes, $guests, now()]);
-        $leadId = (int)$db->lastInsertId();
-        $ref = 'INQ-' . str_pad((string)$leadId, 4, '0', STR_PAD_LEFT);
-        $db->prepare("UPDATE leads SET inquiry_reference = ?, inquiry_ref = ? WHERE `$LEAD_PK` = ?")->execute([$ref, $ref, $leadId]);
+        $revisionLead = null;
+        $revisionQuote = null;
+        $revisionItems = [];
+        if ($isRevision) {
+            $leadId = (int)($_POST['inquiry_id'] ?? 0);
+            if ($leadId < 1) fail('Choose the inquiry you want to revise.', 400);
+            $leadLock = $db->prepare("SELECT * FROM leads WHERE `$LEAD_PK` = ? AND customer_id = ? FOR UPDATE");
+            $leadLock->execute([$leadId, $customerId]);
+            $revisionLead = $leadLock->fetch(PDO::FETCH_ASSOC);
+            if (!$revisionLead) fail('This inquiry does not belong to your account.', 403);
+            if (in_array((string)$revisionLead['stage'], ['Declined', 'Cancelled', 'Completed', 'Confirmed'], true)) fail('This inquiry is closed and can no longer be changed.', 409);
+            $quoteLock = $db->prepare('SELECT * FROM quotations WHERE quotation_id = ? AND inquiry_id = ? FOR UPDATE');
+            $quoteLock->execute([$revisionQuotationId, $leadId]);
+            $revisionQuote = $quoteLock->fetch(PDO::FETCH_ASSOC);
+            if (!$revisionQuote) fail('Quotation not found for this inquiry.', 404);
+            $latestLock = $db->prepare('SELECT quotation_id FROM quotations WHERE inquiry_id = ? ORDER BY version DESC, quotation_id DESC LIMIT 1 FOR UPDATE');
+            $latestLock->execute([$leadId]);
+            if ((int)$latestLock->fetchColumn() !== $revisionQuotationId) fail('This quotation is no longer current. Refresh your inquiries and try again.', 409);
+            if (!in_array((string)$revisionQuote['status'], ['Sent', 'Accepted'], true)) fail('This quotation is no longer open for changes.', 409);
+            $bookingCheck = $db->prepare('SELECT 1 FROM bookings WHERE inquiry_id = ? LIMIT 1');
+            $bookingCheck->execute([$leadId]);
+            if ($bookingCheck->fetchColumn()) fail('This inquiry is linked to a confirmed booking and can no longer be changed.', 409);
+            $reasonCheck = $db->prepare('SELECT revision_reason FROM quotation_versions WHERE quotation_id = ? AND version_number = ? FOR UPDATE');
+            $reasonCheck->execute([$revisionQuotationId, max(1, (int)$revisionQuote['version'])]);
+            $revisionVersionRow = $reasonCheck->fetch(PDO::FETCH_ASSOC);
+            if (!$revisionVersionRow) fail('The quotation version could not be found.', 409);
+            $existingRevision = $revisionVersionRow['revision_reason'] ?? null;
+            if (trim((string)$existingRevision) !== '') fail('A change request is already pending for this quotation.', 409);
+            $ref = firstOf($revisionLead, ['inquiry_ref', 'inquiry_reference']);
+        } else {
+            do {
+                $ref = 'EK-' . date('Y') . '-' . substr(strtoupper(bin2hex(random_bytes(3))), 0, 5);
+                $checkRef = $db->prepare('SELECT 1 FROM leads WHERE inquiry_reference = ? OR inquiry_ref = ? LIMIT 1');
+                $checkRef->execute([$ref, $ref]);
+            } while ($checkRef->fetchColumn());
+            $db->prepare("INSERT INTO leads (inquiry_reference, inquiry_ref, event_name, event_date, event_time, event_location, delivery_details, arrangement, stage, assigned_staff_id,
+                    customer_id, customer_name, customer_email, package, dishes, menu_item_ids, notes, expected_guests, created_at)
+                VALUES (?,?,?,?,?,?,?,?,?,NULL,?,?,?,?,?,?,?,?,?)")
+               ->execute([$ref, $ref, $eventName, $eventDate, $eventTime, $location, $arrangementJson, arrangementCanonical($arrangement), STAGE_NEW, $customerId, $name, $email, $package,
+                          json_encode($dishes, JSON_UNESCAPED_UNICODE), json_encode($menuIds), $notes, $guests, now()]);
+            $leadId = (int)$db->lastInsertId();
+        }
 
         $itemInsert = $db->prepare('INSERT INTO inquiry_items (lead_id, menu_item_id, tier_id, item_name_snapshot, tier_name_snapshot, quantity, estimated_unit_price) VALUES (?,?,?,?,?,?,?)');
         if (count($menuIds) !== count($dishes)) fail('Refresh the menu and select your dishes again.');
@@ -208,19 +304,27 @@ if ($action === 'create') {
         foreach ($dishes as $index => $dish) {
             $menuId = (int)($menuIds[$index] ?? 0);
             if ($menuId < 1) fail('Refresh the menu and select your dishes again.');
-            $itemName = $dish;
+            $menuLookup->execute([$menuId]);
+            $official = $menuLookup->fetch(PDO::FETCH_ASSOC);
+            if (!$official) fail('One of the selected menu items is no longer available. Refresh the menu and try again.');
+            $regularCategories = ['Solo Orders', 'Chicken Wings', 'Chicken Inasal', 'Fried Chicken with Rice', 'Best Sellers', 'Silog Meals'];
+            $bulkCategories = ['Bilao', 'Party Trays', 'Lechon'];
+            $allowedCategories = $isOnsite ? $bulkCategories : array_merge($regularCategories, $bulkCategories);
+            $isDineInOnly = preg_match('/\bunli\s*(rice|soup)\b/i', (string) $official['item_name'])
+                || preg_match('/\bunli\b/i', (string) $official['category']);
+            if ($isDineInOnly || !in_array($official['category'], $allowedCategories, true)) {
+                fail('One of the selected menu items is not available for this service arrangement. Refresh the menu and try again.');
+            }
+            $itemName = (string) $official['item_name'];
             $tierName = null;
             $quantity = 1;
             $unitPrice = 0.0;
-            if (preg_match('/^(.*?)\s+-\s+(.*?)\s+\(([^()]*)\)(?:\s+x(\d+))?\s*$/u', $dish, $parts)) {
-                $itemName = trim($parts[1]);
-                $tierName = trim($parts[2]);
-                $quantity = max(1, (int)($parts[4] ?? 1));
-                $unitPrice = (float)preg_replace('/[^0-9.]/', '', str_replace(',', '', $parts[3]));
+            $labelPattern = '/^' . preg_quote($itemName, '/') . '\s+-\s+(.*?)\s+\(([^()]*)\)(?:\s+x(\d+))?\s*$/u';
+            if (preg_match($labelPattern, $dish, $parts)) {
+                $tierName = trim($parts[1]) !== '' ? trim($parts[1]) : null;
+                $quantity = isset($parts[3]) ? (int) $parts[3] : 1;
             }
-            $menuLookup->execute([$menuId]);
-            $official = $menuLookup->fetch(PDO::FETCH_ASSOC);
-            if (!$official || !in_array($official['category'], ['Lechon', 'Bilao', 'Viands'], true)) fail('One of the selected menu items is no longer available. Refresh the menu and try again.');
+            if ($quantity < 1 || $quantity > 20) fail('Menu item quantities must be between 1 and 20.');
             $tierId = null;
             if ($tierName !== null && $tierName !== '') {
                 $tierLookup->execute([$menuId, $tierName]);
@@ -230,7 +334,7 @@ if ($action === 'create') {
                 $tierName = (string)$officialTier['tier_name'];
                 $unitPrice = (float)$officialTier['price'];
             } else {
-                if ($official['category'] !== 'Bilao' || $official['base_price'] === null) fail('Choose a valid serving size for ' . $official['item_name'] . '.');
+                if ($official['base_price'] === null) fail('Choose a valid serving size or flavor for ' . $official['item_name'] . '.');
                 $unitPrice = (float)$official['base_price'];
             }
             // "NAME - TIER (price) x2": keep the " x2", because My Inquiries and the sales quotation read the quantity from this line
@@ -238,7 +342,162 @@ if ($action === 'create') {
             $snapshot = (string)$official['item_name'] . ($tierName ? ' - ' . $tierName : ($quantity > 1 ? ' - ' : ''))
                 . ' (' . '₱' . number_format($unitPrice, 2) . ')' . ($quantity > 1 ? ' x' . $quantity : '');
             $dishes[$index] = $snapshot;
-            $itemInsert->execute([$leadId, $menuId, $tierId, mb_substr((string)$official['item_name'], 0, 150), $tierName, $quantity, $unitPrice]);
+            if ($isRevision) {
+                $revisionItems[] = [
+                    'menu_item_id' => $menuId,
+                    'tier_id' => $tierId,
+                    'item_name' => (string)$official['item_name'],
+                    'category' => (string)$official['category'],
+                    'tier_name' => $tierName,
+                    'quantity' => $quantity,
+                    'estimated_unit_price' => round($unitPrice, 2),
+                ];
+            } else {
+                $itemInsert->execute([$leadId, $menuId, $tierId, mb_substr((string)$official['item_name'], 0, 150), $tierName, $quantity, $unitPrice]);
+            }
+        }
+        if ($isRevision) {
+            if (!$revisionItems) fail('Select at least one menu item.');
+            $oldItemsSt = $db->prepare('SELECT menu_item_id, tier_id, quantity FROM inquiry_items WHERE lead_id = ? ORDER BY menu_item_id, tier_id');
+            $oldItemsSt->execute([$leadId]);
+            $oldItems = array_map(static function ($item) {
+                return [(int)$item['menu_item_id'], (int)($item['tier_id'] ?? 0), (float)$item['quantity']];
+            }, $oldItemsSt->fetchAll(PDO::FETCH_ASSOC));
+            if (!$oldItems) {
+                $oldDishes = json_decode((string)($revisionLead['dishes'] ?? ''), true) ?: [];
+                $oldMenuIds = json_decode((string)($revisionLead['menu_item_ids'] ?? ''), true) ?: [];
+                foreach ($oldDishes as $index => $oldDish) {
+                    $oldDish = is_array($oldDish) ? (string)($oldDish['name'] ?? '') : (string)$oldDish;
+                    $menuId = (int)($oldMenuIds[$index] ?? 0);
+                    if ($menuId < 1 || $oldDish === '') continue;
+                    $tierName = '';
+                    $quantity = 1;
+                    if (preg_match('/^.*?\s+-\s+(.*?)\s+\([^()]*\)(?:\s+x(\d+))?\s*$/u', $oldDish, $parts)) {
+                        $tierName = trim($parts[1]);
+                        $quantity = max(1, (int)($parts[2] ?? 1));
+                    } elseif (preg_match('/^.*?\s+\([^()]*\)(?:\s+x(\d+))?\s*$/u', $oldDish, $parts)) {
+                        $quantity = max(1, (int)($parts[1] ?? 1));
+                    }
+                    $tierId = 0;
+                    if ($tierName !== '') {
+                        $tierLookup->execute([$menuId, $tierName]);
+                        $tierId = (int)($tierLookup->fetchColumn() ?: 0);
+                    }
+                    $oldItems[] = [$menuId, $tierId, (float)$quantity];
+                }
+            }
+            $newItems = array_map(static function ($item) {
+                return [(int)$item['menu_item_id'], (int)($item['tier_id'] ?? 0), (float)$item['quantity']];
+            }, $revisionItems);
+            $sortItems = static function (&$items) {
+                usort($items, static function ($a, $b) { return [$a[0], $a[1], $a[2]] <=> [$b[0], $b[1], $b[2]]; });
+            };
+            $sortItems($oldItems);
+            $sortItems($newItems);
+            $oldDetails = $revisionLead['delivery_details'] ?? null;
+            if (is_string($oldDetails)) $oldDetails = json_decode($oldDetails, true);
+            if (!is_array($oldDetails)) $oldDetails = null;
+            $oldSnapshot = [
+                'arrangement' => (string)$revisionLead['arrangement'],
+                'event_name' => (string)$revisionLead['event_name'],
+                'event_date' => (string)$revisionLead['event_date'],
+                'event_time' => substr((string)($revisionLead['event_time'] ?? ''), 0, 5),
+                'event_location' => (string)$revisionLead['event_location'],
+                'arrangement_details' => $oldDetails,
+                'expected_guests' => $revisionLead['expected_guests'] !== null ? (int)$revisionLead['expected_guests'] : null,
+                'package' => (string)($revisionLead['package'] ?? ''),
+                'notes' => (string)($revisionLead['notes'] ?? ''),
+                'items' => $oldItems,
+            ];
+            $requestedArrangement = arrangementCanonical($arrangement);
+            $newSnapshot = [
+                'arrangement' => $requestedArrangement,
+                'event_name' => $eventName,
+                'event_date' => $eventDate,
+                'event_time' => $eventTime,
+                'event_location' => $location,
+                'arrangement_details' => $arrangementDetails,
+                'expected_guests' => $guests,
+                'package' => $package,
+                'notes' => $notes,
+                'items' => $newItems,
+            ];
+            if ($oldSnapshot == $newSnapshot) fail('No changes were made to this inquiry.', 409);
+
+            $subtotal = array_reduce($revisionItems, static function ($sum, $item) { return $sum + $item['estimated_unit_price'] * $item['quantity']; }, 0.0);
+            $serviceFee = serviceFeeFor($arrangement, $guests ?? 0)['fee'];
+            $revisionData = [
+                'status' => 'Pending review',
+                'original_inquiry' => $oldSnapshot,
+                'inquiry_id' => $leadId,
+                'inquiry_reference' => $ref,
+                'quotation_id' => $revisionQuotationId,
+                'quotation_version' => (int)$revisionQuote['version'],
+                'submitted_at' => now(),
+                'service_arrangement' => $requestedArrangement,
+                'event_name' => $eventName,
+                'event_date' => $eventDate,
+                'event_time' => $eventTime,
+                'event_location' => $location,
+                'arrangement_details' => $arrangementDetails,
+                'expected_guests' => $guests,
+                'package' => $package,
+                'notes' => $notes,
+                'items' => $revisionItems,
+                'estimated_subtotal' => round($subtotal, 2),
+                'estimated_service_fee' => round((float)$serviceFee, 2),
+                'estimated_total' => round($subtotal + $serviceFee, 2),
+            ];
+            $revisionJson = json_encode($revisionData, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            if ($revisionJson === false) fail('Could not save the requested changes. Please try again.');
+            $db->prepare('UPDATE quotation_versions SET revision_reason = ? WHERE quotation_id = ? AND version_number = ?')
+               ->execute([$revisionJson, $revisionQuotationId, max(1, (int)$revisionQuote['version'])]);
+            $db->prepare("UPDATE quotations SET status = 'Declined', responded_at = ? WHERE quotation_id = ?")
+               ->execute([now(), $revisionQuotationId]);
+            syncNormalizedQuotationVersion($db, $revisionQuotationId);
+            $db->prepare("UPDATE leads SET stage = 'Negotiation' WHERE `$LEAD_PK` = ?")->execute([$leadId]);
+            $savedRevision = $db->prepare('SELECT revision_reason FROM quotation_versions WHERE quotation_id = ? AND version_number = ?');
+            $savedRevision->execute([$revisionQuotationId, max(1, (int)$revisionQuote['version'])]);
+            $persistedRevision = json_decode((string)$savedRevision->fetchColumn(), true);
+            $savedQuotation = $db->prepare('SELECT status FROM quotations WHERE quotation_id = ?');
+            $savedQuotation->execute([$revisionQuotationId]);
+            if (!is_array($persistedRevision) || ($persistedRevision['status'] ?? '') !== 'Pending review' || $savedQuotation->fetchColumn() !== 'Declined') {
+                fail('We could not verify that your change request was saved. Please try again.');
+            }
+
+            $summary = [
+                'Customer submitted a change request for ' . $ref . '.',
+                'Service arrangement: ' . arrangementDisplay($requestedArrangement),
+                ($isOnsite ? 'Event name: ' . $eventName . "\n" : '') . ucfirst(arrangementDateLabel($requestedArrangement)) . ': ' . date('M j, Y', strtotime($eventDate)),
+                'Time: ' . eventTimeDisplay($eventTime),
+                'Location: ' . $location,
+                'Guests: ' . ($guests !== null ? (string)$guests : 'Not applicable'),
+                'Additional information: ' . ($notes !== '' ? $notes : 'None'),
+                'Requested menu changes:',
+            ];
+            foreach ($revisionItems as $item) {
+                $summary[] = '- ' . $item['item_name'] . ($item['tier_name'] !== '' ? ' - ' . $item['tier_name'] : '')
+                    . ' x' . $item['quantity'] . ' @ ' . quotePeso($item['estimated_unit_price']);
+            }
+            $summary[] = 'Revised estimate: ' . quotePeso($revisionData['estimated_total']) . ' (official quotation v' . (int)$revisionQuote['version'] . ' retained for review).';
+            $cv = $db->prepare("SELECT id FROM `$DB_CRM`.cib_conversations WHERE inquiry_id = ? LIMIT 1");
+            $cv->execute([$leadId]);
+            if ($conv = $cv->fetch(PDO::FETCH_ASSOC)) {
+                $db->prepare("INSERT INTO `$DB_CRM`.cib_messages (conversation_id, sender_type, sender_name, message, attachments, created_at) VALUES (?,?,?,?,NULL,?)")
+                   ->execute([(int)$conv['id'], 'customer', 'You', implode("\n", $summary), now()]);
+                $db->prepare("UPDATE `$DB_CRM`.cib_conversations SET updated_at = ? WHERE id = ?")->execute([now(), (int)$conv['id']]);
+            }
+            $db->commit();
+            if (!empty($revisionLead['assigned_staff_id'])) {
+                notifySend($db, [
+                    'type' => 'deal', 'kind' => 'inquiry', 'ref' => $ref,
+                    'title' => 'Inquiry changes requested',
+                    'message' => ($name !== '' ? $name : 'The customer') . ' submitted requested changes for ' . $ref . '.',
+                    'user_ids' => [(int)$revisionLead['assigned_staff_id']],
+                    'exclude_user_id' => $customerId,
+                ]);
+            }
+            out(['success' => true, 'revision_pending' => true, 'message' => 'Your change request was submitted to our team for review.', 'inquiry_id' => $leadId, 'inquiry_ref' => $ref]);
         }
         $db->prepare('UPDATE leads SET dishes = ? WHERE lead_id = ?')->execute([json_encode($dishes, JSON_UNESCAPED_UNICODE), $leadId]);
 
@@ -251,7 +510,7 @@ if ($action === 'create') {
     notifySend($db, [
         'type' => 'lead', 'kind' => 'available', 'ref' => $ref,
         'title' => 'New inquiry',
-        'message' => $name . ' submitted ' . $ref . ': ' . $eventName,
+        'message' => $name . ' submitted ' . $ref . ': ' . $inquiryTitle,
         'roles' => ['Sales Staff'],
         'exclude_user_id' => $customerId,
     ]);
@@ -259,7 +518,7 @@ if ($action === 'create') {
     notifySend($db, [
         'type' => 'lead', 'kind' => 'inquiry', 'ref' => $ref,
         'title' => 'Inquiry received',
-        'message' => 'Thank you! We received your inquiry for ' . $eventName . '. Please wait while our team reviews it.',
+        'message' => 'Thank you! We received your ' . $inquiryTitle . '. Please wait while our team reviews it.',
         'user_ids' => [$customerId], 'include_admins' => false,
     ]);
     $recipient = EmailNotificationService::customerRecipient($db, $customerId, $email, $name);
@@ -273,11 +532,11 @@ if ($action === 'create') {
         [
             'heading' => 'Inquiry Received',
             'greeting' => $recipient['name'],
-            'message' => 'We received your inquiry. Submission of an inquiry does not confirm a booking or reserve the event date.',
+            'message' => 'We received your inquiry. Submitting an inquiry does not confirm a booking or reserve your requested date.',
             'rows' => [
                 'Inquiry reference' => $ref,
-                'Event name' => $eventName,
-                'Event date' => date('F j, Y', strtotime($eventDate)),
+                'Inquiry title' => $inquiryTitle,
+                ucfirst(arrangementDateLabel($arrangement)) => date('F j, Y', strtotime($eventDate)),
                 'Service arrangement' => arrangementDisplay($arrangement),
                 'Submission status' => 'Submitted',
             ],
@@ -305,14 +564,15 @@ if ($action === 'quotation_respond') {
     $token = $_SERVER['HTTP_X_CSRF_TOKEN'] ?? ($_POST['csrf_token'] ?? '');
     if (empty($_SESSION['csrf_token']) || !hash_equals($_SESSION['csrf_token'], (string)$token)) fail('Session expired. Refresh and try again.', 403);
     $decision = $_POST['decision'] ?? '';
-    if (!in_array($decision, ['accept', 'decline', 'change'], true)) fail('Choose accept, decline or request changes.');
+    if ($decision === 'change') fail('Please submit changes from the inquiry revision form.', 409);
+    if (!in_array($decision, ['accept', 'decline'], true)) fail('Choose accept or cancel.');
     $reason = trim((string)($_POST['reason'] ?? ''));
     if ($decision === 'change' && $reason === '') fail('Please tell us what you would like to change.');
 
     $db->beginTransaction();
     try {
         // the quotation must belong to one of THIS customer's inquiries
-        $st = $db->prepare("SELECT q.*, l.`$LEAD_PK` AS lead_pk, l.stage AS lead_stage, l.event_name AS lead_event_name, l.event_date AS lead_event_date, l.assigned_staff_id AS lead_staff_id FROM quotations q JOIN leads l ON l.`$LEAD_PK` = q.inquiry_id
+        $st = $db->prepare("SELECT q.*, l.`$LEAD_PK` AS lead_pk, l.stage AS lead_stage, l.event_name AS lead_event_name, l.event_date AS lead_event_date, l.arrangement AS lead_arrangement, l.assigned_staff_id AS lead_staff_id FROM quotations q JOIN leads l ON l.`$LEAD_PK` = q.inquiry_id
                             WHERE q.quotation_id = ? AND l.customer_id = ? FOR UPDATE");
         $st->execute([(int)($_POST['quotation_id'] ?? 0), $customerId]);
         $q = $st->fetch();
@@ -335,7 +595,7 @@ if ($action === 'quotation_respond') {
         $db->prepare('UPDATE quotations SET status = ?, responded_at = ? WHERE quotation_id = ?')->execute([$newStatus, now(), $q['quotation_id']]);
         syncNormalizedQuotationVersion($db, (int)$q['quotation_id']);
         if ($decision === 'change') $db->prepare("UPDATE leads SET stage = 'Negotiation' WHERE `$LEAD_PK` = ?")->execute([$iid]);
-        elseif ($decision === 'decline') $db->prepare("UPDATE leads SET stage = 'Declined', declined_at = ? WHERE `$LEAD_PK` = ?")->execute([now(), $iid]);   // a declined quotation closes the inquiry as Declined
+        elseif ($decision === 'decline') $db->prepare("UPDATE leads SET stage = 'Cancelled', declined_at = ? WHERE `$LEAD_PK` = ?")->execute([now(), $iid]);   // declining the quotation closes the inquiry
 
         // keep the customer's reason on the inquiry itself so Sales Staff / Manager see it in the detail page (column: leads.decline_reason)
         if ($decision === 'decline' && $reason !== '') {
@@ -343,13 +603,14 @@ if ($action === 'quotation_respond') {
             catch (Throwable $e) { error_log('customer-inquiries-api: decline_reason not saved (run the ALTER TABLE): ' . $e->getMessage()); }
         }
 
-        $ref = '**' . (trim((string)($q['lead_event_name'] ?? '')) !== '' ? $q['lead_event_name'] : 'my event') . '**';   // the event name replaces the QT-0000 (v1) label
+        $inquiryTitle = arrangementInquiryTitle($q['lead_arrangement'] ?? '', $q['lead_event_name'] ?? '');
+        $ref = '**' . $inquiryTitle . '**';
         if ($decision === 'accept') {
             $text = 'I accept the quotation for ' . $ref . '. I will pay the ' . quotePeso($q['deposit_amount']) . ' deposit to confirm my booking.';
         } elseif ($decision === 'change') {
             $text = 'I would like to request changes to the quotation for ' . $ref . ($q['status'] === 'Accepted' ? ' (I had accepted it, but changed my mind before paying)' : '') . '. Requested changes: ' . mb_substr($reason, 0, 1000) . ' Could you please send a revised quotation?';
         } else {
-            $text = 'I am declining the quotation and will not proceed with ' . $ref . '.' . ($reason !== '' ? ' Reason: ' . mb_substr($reason, 0, 500) : '');
+            $text = 'I am cancelling the quotation and will not proceed with ' . $ref . '.' . ($reason !== '' ? ' Reason: ' . mb_substr($reason, 0, 500) : '');
         }
         $cv = $db->prepare("SELECT id FROM `$DB_CRM`.cib_conversations WHERE inquiry_id = ? LIMIT 1");
         $cv->execute([$iid]);
@@ -358,9 +619,9 @@ if ($action === 'quotation_respond') {
                ->execute([$conv['id'], 'customer', 'You', $text, now()]);
             // After acceptance, the catering team reminds the customer about the cancellation policy.
             if ($decision === 'accept') {
-                $evName = trim((string)($q['lead_event_name'] ?? '')) !== '' ? $q['lead_event_name'] : 'your event';
-                $cancelMsg = 'Thank you for accepting the quotation for **' . $evName . '**! '
-                    . 'Please pay the ' . quotePeso($q['deposit_amount']) . ' deposit to confirm and reserve your event date. '
+            $dateLabel = arrangementDateLabel($q['lead_arrangement'] ?? '');
+            $cancelMsg = 'Thank you for accepting the quotation for **' . $inquiryTitle . '**! '
+                    . 'Please pay the ' . quotePeso($q['deposit_amount']) . ' deposit to confirm your booking and reserve the ' . $dateLabel . '. '
                     . 'Please note: once the deposit is paid, the booking is confirmed and **cancellations are non-refundable**. '
                     . 'If you need to make any changes, please message us before paying the deposit.';
                 $at = date('Y-m-d H:i:s', strtotime(now()) + 1);
@@ -375,10 +636,10 @@ if ($action === 'quotation_respond') {
         throw $e;
     }
     // Bell: the Sales Staff who handles this inquiry (+ Admin / Manager) hears what the customer decided.
-    $nfEvent = trim((string)($q['lead_event_name'] ?? '')) !== '' ? $q['lead_event_name'] : 'an event';
+    $nfEvent = arrangementInquiryTitle($q['lead_arrangement'] ?? '', $q['lead_event_name'] ?? '');
     $nfWho = nfUserName($db, $customerId);
-    $nfTitle = ['accept' => 'Quotation accepted', 'decline' => 'Quotation declined', 'change' => 'Changes requested'][$decision];
-    $nfVerb = ['accept' => 'accepted', 'decline' => 'declined', 'change' => 'requested changes to'][$decision];
+    $nfTitle = ['accept' => 'Quotation accepted', 'decline' => 'Quotation cancelled', 'change' => 'Changes requested'][$decision];
+    $nfVerb = ['accept' => 'accepted', 'decline' => 'cancelled', 'change' => 'requested changes to'][$decision];
     notifySend($db, [
         'type' => 'deal', 'kind' => 'inquiry', 'ref' => 'INQ-' . str_pad((string)$iid, 4, '0', STR_PAD_LEFT),
         'title' => $nfTitle,
@@ -398,12 +659,12 @@ if ($action === 'quotation_respond') {
             [
                 'heading' => 'Deposit Payment Required',
                 'greeting' => $recipient['name'],
-        'message' => 'You accepted the quotation, but your booking is not confirmed yet. Pay the required ' . (int)($q['deposit_rate'] ?? round(QUOTE_DEPOSIT_RATE * 100)) . '% deposit to reserve the event date. We will confirm your booking after the payment is verified.',
+                'message' => 'You accepted the quotation, but your booking is not confirmed yet. Pay the required ' . (int)($q['deposit_rate'] ?? round(QUOTE_DEPOSIT_RATE * 100)) . '% deposit to reserve the requested date. We will confirm your booking after the payment is verified.',
                 'amount' => 'PHP ' . number_format((float) $q['deposit_amount'], 2),
                 'rows' => [
                     'Inquiry or quotation reference' => quoteRef($iid),
-                    'Event name' => $nfEvent,
-                    'Event date' => !empty($q['lead_event_date']) ? date('F j, Y', strtotime((string) $q['lead_event_date'])) : '',
+        'Inquiry title' => $nfEvent,
+                    ucfirst(arrangementDateLabel($q['lead_arrangement'] ?? '')) => !empty($q['lead_event_date']) ? date('F j, Y', strtotime((string) $q['lead_event_date'])) : '',
                     'Total quotation amount' => 'PHP ' . number_format((float) $q['total'], 2),
                     'Required deposit' => 'PHP ' . number_format((float) $q['deposit_amount'], 2),
                     'Quotation validity' => !empty($q['valid_until']) ? deadlineLabel((string) $q['valid_until'], $q['valid_until_time'] ?? null) : '',
@@ -422,11 +683,11 @@ if ($action === 'quotation_respond') {
              ? 'Quotation accepted. Your acceptance was sent to the catering team. Use the Pay deposit button to confirm your booking.'
              : ($decision === 'change'
                  ? 'Change request sent. The catering team will send you a revised quotation.'
-                 : 'Quotation declined. The catering team will be notified.')]);
+             : 'Quotation cancelled. The catering team will be notified.')]);
 }
 
 /* The customer cancels her own inquiry. Only allowed while NO quotation has been sent by Sales Staff (and no booking exists).
-   After a quotation was sent she answers it with Decline instead, which closes the inquiry as Declined. */
+   After a quotation was sent she can cancel the quotation instead, which closes the inquiry. */
 if ($action === 'cancel') {
     if ($_SERVER['REQUEST_METHOD'] !== 'POST') fail('POST required.', 405);
     $token = $_SERVER['HTTP_X_CSRF_TOKEN'] ?? ($_POST['csrf_token'] ?? '');
@@ -438,17 +699,18 @@ if ($action === 'cancel') {
     $db->beginTransaction();
     try {
         // the inquiry must belong to THIS customer
-        $st = $db->prepare("SELECT `$LEAD_PK` AS lead_pk, stage, event_name, assigned_staff_id FROM leads WHERE `$LEAD_PK` = ? AND customer_id = ? FOR UPDATE");
+        $st = $db->prepare("SELECT `$LEAD_PK` AS lead_pk, stage, event_name, arrangement, assigned_staff_id FROM leads WHERE `$LEAD_PK` = ? AND customer_id = ? FOR UPDATE");
         $st->execute([$cancelId, $customerId]);
         $lead = $st->fetch();
         if (!$lead) { $db->rollBack(); fail('Inquiry not found.', 404); }
+        $inquiryTitle = arrangementInquiryTitle($lead['arrangement'] ?? '', $lead['event_name'] ?? '');
         if (in_array((string)$lead['stage'], ['Cancelled', 'Declined', 'Completed'], true)) { $db->rollBack(); fail('This inquiry is already closed.', 409); }
-        if (!in_array((string)$lead['stage'], [STAGE_NEW, STAGE_PROGRESS], true)) { $db->rollBack(); fail('A quotation was already sent for this inquiry. Please decline the quotation instead.', 409); }
+        if (!in_array((string)$lead['stage'], [STAGE_NEW, STAGE_PROGRESS], true)) { $db->rollBack(); fail('A quotation was already sent for this inquiry. Please cancel the quotation instead.', 409); }
 
         // no quotation that Sales Staff already sent (drafts are not visible to the customer, so they do not count)
         $qs = $db->prepare("SELECT 1 AS found FROM quotations WHERE inquiry_id = ? AND LOWER(status) NOT LIKE '%draft%' LIMIT 1");
         $qs->execute([$cancelId]);
-        if ($qs->fetch()) { $db->rollBack(); fail('A quotation was already sent for this inquiry. Please decline the quotation instead.', 409); }
+        if ($qs->fetch()) { $db->rollBack(); fail('A quotation was already sent for this inquiry. Please cancel the quotation instead.', 409); }
 
         // and it must not already be a booking
         $bk = $db->prepare("SELECT 1 AS found FROM bookings WHERE inquiry_id = ? LIMIT 1");
@@ -465,7 +727,7 @@ if ($action === 'cancel') {
         $cv = $db->prepare("SELECT id FROM `$DB_CRM`.cib_conversations WHERE inquiry_id = ? LIMIT 1");
         $cv->execute([$cancelId]);
         if ($conv = $cv->fetch()) {
-            $evLabel = '**' . (trim((string)($lead['event_name'] ?? '')) !== '' ? $lead['event_name'] : 'my event') . '**';
+            $evLabel = '**' . $inquiryTitle . '**';
             $text = 'I am cancelling my inquiry for ' . $evLabel . '.' . ($reason !== '' ? ' Reason: ' . mb_substr($reason, 0, 500) : '');
             $db->prepare("INSERT INTO `$DB_CRM`.cib_messages (conversation_id, sender_type, sender_name, message, attachments, created_at) VALUES (?,?,?,?,NULL,?)")
                ->execute([$conv['id'], 'customer', 'You', $text, now()]);
@@ -477,7 +739,7 @@ if ($action === 'cancel') {
         throw $e;
     }
     // Bell: the Sales Staff who handles this inquiry (+ Admin / Manager) hears that the customer cancelled.
-    $nfEvent = trim((string)($lead['event_name'] ?? '')) !== '' ? $lead['event_name'] : 'an event';
+    $nfEvent = $inquiryTitle;
     notifySend($db, [
         'type' => 'lead', 'kind' => 'inquiry', 'ref' => 'INQ-' . str_pad((string)$cancelId, 4, '0', STR_PAD_LEFT),
         'title' => 'Inquiry cancelled',

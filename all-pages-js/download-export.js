@@ -109,52 +109,83 @@ const crmPackName = list => ({ title: crmPackTitle(list), range: list[0].range }
 // "Period (Date Added)": which date the period filter uses. Used by the PDF AND the Excel.
 // Order: the tab's own data-date-label  ->  the page's data-date-label  ->  CRM_DEFAULT_DATE_LABEL.
 // So a page without tabs (e.g. the Sales Staff report) also prints "(Date Added)".
-const CRM_DEFAULT_DATE_LABEL = 'Date Added';   // change here if another report filters by a different date
-const crmPeriodLabel = d => {
+const crmPeriodField = d => {
   const page = document.getElementById('reportsPage');
-  return 'Period (' + (d.dateLabel || (page && page.dataset.dateLabel) || CRM_DEFAULT_DATE_LABEL) + ')';
+  const pane = Array.from(document.querySelectorAll('#reportsPage .tab-pane[data-report-type]')).find(p => p.dataset.reportType === d.type && p.dataset.reportTitle === d.title);
+  return d.dateLabel || (pane && pane.dataset.dateLabel) || (page && page.dataset.dateLabel) || (d.type === 'customer' ? 'Date Added' : 'Date Submitted');
+};
+const crmPeriodLabel = d => {
+  return 'Period (' + crmPeriodField(d) + ')';
 };
 
-// CSV (fallback when ExcelJS is missing) - all tabs, one after the other
+// Export one conventional CSV per report so each file can use its own record columns.
 function crmExportReportCSV() {
-  const list = crmAllReports(), first = list[0];
-  const q = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
-  const out = [[CRM_BUSINESS_NAME.toUpperCase()], ['Downloaded by', first.user.toUpperCase()], []];
+  const list = crmAllReports();
+  const csvCell = value => {
+    if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+    let s = value == null ? '' : String(value);
+    // Protect text fields while leaving genuine numeric values (including negatives) numeric.
+    if (/^[\s\u0000-\u001f]*[=+@\-]/.test(s) && !/^\s*-?\d+(?:\.\d+)?\s*$/.test(s)) s = "'" + s;
+    return '"' + s.replace(/"/g, '""') + '"';
+  };
+  const numericValue = value => {
+    const s = String(value == null ? '' : value).trim();
+    if (!s || /^[-\u2014\u2013]+$/.test(s)) return value;
+    const ratio = s.match(/(-?\d+(?:\.\d+)?)\s*\/\s*\d+/);
+    if (ratio) return Number(ratio[1]);
+    const parenthesized = /^\(.*\)$/.test(s);
+    const number = Number(s.replace(/[(),\s$₱%]/g, '').replace(/[^\d.\-]/g, ''));
+    return Number.isFinite(number) ? (parenthesized ? -Math.abs(number) : number) : value;
+  };
+  const unitFor = label => /%|percent|rate/i.test(String(label)) ? 'Percent'
+    : /amount|revenue|balance|price|value|payment|collection/i.test(String(label)) ? 'PHP'
+      : /rating|star/i.test(String(label)) ? 'Rating' : '';
 
   list.forEach(d => {
-    const T = d.table;
-    out.push(['[' + d.title.toUpperCase() + ']'], ['SUMMARY'],
-      ...d.stats.map(s => [s[0], /amount/i.test(s[0]) ? d.num(s[1]) : s[1]]), []);
-    const perfCsv = after => (d.perf || []).filter(p => !!p.after === after).forEach(p => {
-      out.push([p.title.toUpperCase()]);
-      if (p.subtitle) out.push([p.subtitle]);
-      out.push(['Measure', 'Rate', 'Detail'], ...p.items.map(i => [i.label, i.pct, i.note]), []);
+    const table = d.table || { title: '', headers: [], rows: [], foot: null };
+    const hasRecordColumns = table.headers.length > 0 && !/financial summary/i.test(table.title || '');
+    const columns = ['Period', 'Period Field', 'Section', 'Row Type', 'Metric/Category', 'Value', 'Unit', 'Details', ...(hasRecordColumns ? table.headers : [])];
+    const out = [columns];
+    const addRow = (section, rowType, metric, value, unit, details = '', record = []) => {
+      out.push([d.range, crmPeriodField(d), section, rowType, metric, value, unit, details, ...(hasRecordColumns ? record : [])]);
+    };
+
+    d.stats.forEach(([label, value]) => {
+      const unit = unitFor(label);
+      let parsed = unit ? numericValue(value) : (/^\s*-?\d+(?:\.\d+)?\s*$/.test(String(value)) ? Number(value) : value);
+      if (unit === 'Percent' && typeof parsed === 'number' && parsed > 0 && parsed <= 1) parsed *= 100;
+      addRow('Summary', 'Metric', label, parsed, unit, String(value) !== String(parsed) ? 'Displayed: ' + value : '');
     });
-    perfCsv(false);
-    d.charts.forEach(c => {
-      out.push([c.title.toUpperCase(), 'Count'], ...c.items.map(i => [i.label, i.count]), ['Total', crmSum(c.items)], []);
-    });
-    perfCsv(true);
-    if (T.headers.length) {
-      out.push([T.title.toUpperCase()], T.headers);
-      T.rows.forEach(r => out.push(r.map((v, i) => i === T.amountCol ? d.num(v) : v)));
-      if (T.foot && T.rows.length) out.push(T.foot);
-      if (T.amountCol > 0 && T.rows.length) {
-        const total = new Array(T.headers.length).fill('');
-        total[T.amountCol - 1] = 'Total';
-        total[T.amountCol] = T.rows.reduce((s, r) => s + d.num(r[T.amountCol]), 0);
-        out.push(total);
+    (d.perf || []).forEach(p => p.items.forEach(i => {
+      const percent = i.value == null ? numericValue(i.pct) : Number(i.value) * 100;
+      addRow(p.title || 'Performance', 'Performance', i.label, percent, 'Percent', i.note || '');
+    }));
+    d.charts.forEach(c => c.items.forEach(i => {
+      if (Array.isArray(i.segments) && i.segments.length) {
+        i.segments.forEach(segment => addRow(c.title, 'Breakdown', i.label + ' — ' + segment.label, numericValue(segment.count), 'Count'));
+        return;
       }
-      out.push([]);
+      const display = i.display != null ? i.display : i.count;
+      const percentDisplay = typeof display === 'string' && /%/.test(display);
+      const unit = percentDisplay ? 'Percent' : (/rating|star/i.test(c.title) ? 'Rating' : 'Count');
+      addRow(c.title, 'Breakdown', i.label, numericValue(display), unit);
+    }));
+    if (table.headers.length && /financial summary/i.test(table.title || '')) {
+      table.rows.forEach(record => {
+        const metric = record[0] || '';
+        const value = numericValue(record[1]);
+        addRow(table.title, 'Metric', metric, value, 'PHP');
+      });
+      if (table.foot) addRow(table.title, 'Total', 'Total', numericValue(table.foot[1]), 'PHP');
+    } else if (hasRecordColumns) {
+      table.rows.forEach(record => addRow(table.title || 'Records', 'Record', '', '', '', '', record));
+      if (table.foot) addRow(table.title || 'Records', 'Total', 'Total', '', '', '', table.foot);
+      if (!table.rows.length) addRow(table.title || 'Records', 'Empty', 'Records', 0, 'Count', 'No records for this period.');
     }
-    out.push([]);
+
+    const csv = '\ufeff' + out.map(r => r.map(csvCell).join(',')).join('\r\n');
+    crmSaveBlob(new Blob([csv], { type: 'text/csv;charset=utf-8' }), crmFileName(d, 'csv'));
   });
-
-  out.push(['REPORT INFORMATION'],
-    ['Period', first.range], ['Report date', first.today], ['Download date', first.today], ['Download time', crmNowTime()]);
-
-  const csv = '\ufeff' + out.map(r => r.map(q).join(',')).join('\r\n');   // \ufeff = Excel reads the file correctly
-  crmSaveBlob(new Blob([csv], { type: 'text/csv;charset=utf-8' }), crmFileName(crmPackName(list), 'csv'));
 }
 
 // EXCEL
@@ -711,10 +742,6 @@ function crmPrintHTML(html, fileName) {
   }, 200));
 }
 
-// Makes a safe CSS string for the  content:  property of a page margin box
-const crmCssStr = s => '"' + String(s == null ? '' : s)
-  .replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/[\r\n]+/g, ' ') + '"';
-
 // ---- PDF drawings for the Admin / Manager charts (vector, no dependence on download-export.css) ----
 function crmPdfBarSVG(items) {
   const W = 420, H = 200, L = 10, R = 10, T = 28, B = 44, ph = H - T - B, pw = W - L - R;
@@ -785,109 +812,89 @@ function crmPdfPerfHTML(d, after) {
     }).join('') + '</div></div>').join('');
 }
 
-// HTML of ONE tab (one block of the PDF)
-function crmPdfSection(d) {
-  const T = d.table, e = crmEscape;
-  const hasTable = T.headers.length > 0;
-
-  // count table under / beside a chart: Stage | Count | %
-  const mini = c => {
-    if (crmHasDisplay(c)) {                          // averages ("22.1h"): label + value only, no total / %
-      return '<table class="mini"><tr><th>' + e(crmChartKeyLabel(c)) + '</th><th>Hours</th></tr>' +
-        c.items.map(i => '<tr><td>' + e(i.label) + '</td><td>' + e(i.display != null ? i.display : i.count) + '</td></tr>').join('') + '</table>';
-    }
-    const total = crmSum(c.items);
-    const pct = n => total ? Math.round(n / total * 100) + '%' : '0%';
-    return '<table class="mini"><tr><th>' + e(crmChartKeyLabel(c)) + '</th><th>Count</th><th>%</th></tr>' +
-      c.items.map(i => '<tr><td>' + e(i.label) + '</td><td>' + e(i.count) + '</td><td>' + pct(Number(i.count) || 0) + '</td></tr>').join('') +
-      '<tr class="tot"><td>Total</td><td>' + total + '</td><td>' + (total ? '100%' : '0%') + '</td></tr></table>';
-  };
-
-  let tableHTML = '';
-  if (hasTable) {
-    const cols = T.headers.length || 1;
-    let body;
-    if (!T.rows.length) {
-      body = '<tr><td colspan="' + cols + '" class="none">No records for this period.</td></tr>';
-    } else {
-      body = T.rows.map(r => '<tr>' + T.headers.map((_, i) => '<td>' + e(r[i] || '') + '</td>').join('') + '</tr>').join('');
-      if (T.foot) {                                  // table footer, e.g. the Customer "Total" row
-        body += '<tr class="tot">' + T.headers.map((_, i) => '<td>' + e(T.foot[i] || '') + '</td>').join('') + '</tr>';
-      }
-      if (T.amountCol > 0) {
-        const total = T.rows.reduce((s, r) => s + d.num(r[T.amountCol]), 0);
-        const rest = cols - T.amountCol - 1;
-        body += '<tr class="tot"><td colspan="' + T.amountCol + '">Total</td><td>₱' + total.toLocaleString('en-US') + '</td>' +
-                (rest > 0 ? '<td colspan="' + rest + '"></td>' : '') + '</tr>';
-      }
-    }
-    tableHTML = (T.rows.length <= 14 ? '<div class="keep">' : '<div>') + '<h3>' + e(T.title) + '</h3>' +
-      '<table class="data"><thead><tr>' + T.headers.map(h => '<th>' + e(h) + '</th>').join('') + '</tr></thead><tbody>' + body + '</tbody></table></div>';
-  }
-
-  // AUTOMATIC CHART LAYOUT: charts go two per row; a chart that would be alone in its row
-  // (the only chart, or the odd last one) becomes "wide": full width, chart left + count table right.
-  const n = d.charts.length;
-  const chartsHTML = d.charts.map((c, i) => {
-    const wide = (i === n - 1 && n % 2 === 1);
-    // same direction as on the page: horizontal chart stays horizontal
-    const chartBox = crmPdfChartHTML(c);
-    return '<section' + (wide ? ' class="wide"' : '') + '><h3>' + e(c.title) + '</h3>' + chartBox + mini(c) + '</section>';
-  }).join('');
-
-  // thead = an empty spacer row, repeated at the top of every page of this tab (the page top margin is 0)
-  return '<table class="page sec">' +
-    '<thead><tr><td><div class="gap"></div></td></tr></thead>' +
-    '<tbody><tr><td><div class="fit" data-fit="' + (!hasTable || T.rows.length <= 14 ? 1 : 0) + '">' +
-      '<div class="brand"><h1>' + e(CRM_BUSINESS_NAME) + '</h1></div>' +
-      '<h2>' + e(d.title) + '</h2>' +
-      '<p class="period">' + e(crmPeriodLabel(d)) + ': <b>' + e(d.range) + '</b></p>' +
-      crmPdfStatsHTML(d.stats) +
-      crmPdfPerfHTML(d, false) +
-      '<div class="charts">' + chartsHTML + '</div>' +
-      crmPdfPerfHTML(d, true) +
-      tableHTML +
-    '</div></td></tr></tbody>' +
-    '</table>';
+// Tables for the print-ready report. Every displayed analytical value is retained as data.
+function crmPdfTable(headers, rows) {
+  const e = crmEscape;
+  const keep = headers.map((_, col) => rows.some(row => String(row[col] == null ? '' : row[col]).trim() !== ''));
+  const selectedHeaders = headers.filter((_, col) => keep[col]);
+  if (!selectedHeaders.length) return '<p class="none">No records for this period.</p>';
+  const cls = selectedHeaders.map((h, index) => {
+    const values = rows.map(row => row[headers.findIndex(original => original === h)]).filter(value => value != null && String(value).trim() !== '');
+    const numericHeader = /^(rate|percent|value|amount|result|count|rating|photos|quantity|total|balance|revenue)$/i.test(h);
+    const numericValues = values.length && values.every(value => /^\s*[($₱-]?\s*\d[\d,]*(?:\.\d+)?\s*%?\)?\s*$/.test(String(value)) || /^\s*\d+(?:\.\d+)?\s*\/\s*\d+\s*$/.test(String(value)));
+    return numericHeader || numericValues ? 'numeric' : /^(details|comment|description|comparison)$/i.test(h) ? 'wide' : 'text';
+  });
+  const wideAt = cls.findIndex(c => c === 'wide');
+  const feedbackWidths = { date: 11, booking: 11, customer: 14, event: 11, rating: 8, comment: 25, photos: 8, 'sales staff': 12 };
+  const isFeedbackTable = selectedHeaders.length > 5 && selectedHeaders.every(h => feedbackWidths[String(h).toLowerCase()] != null);
+  const widths = isFeedbackTable ? selectedHeaders.map(h => feedbackWidths[String(h).toLowerCase()])
+    : selectedHeaders.length === 1 ? [100]
+    : selectedHeaders.length === 2 ? [66, 34]
+        : selectedHeaders.length === 3 ? (wideAt >= 0 ? [34, 16, 50] : [44, 28, 28])
+        : cls.some(c => c === 'wide')
+          ? selectedHeaders.map((_, i) => cls[i] === 'wide' ? 34 : (66 / (selectedHeaders.length - 1)))
+          : selectedHeaders.map(() => 100 / selectedHeaders.length);
+  const body = rows.length
+    ? rows.map(row => '<tr>' + row.filter((_, col) => keep[col]).map((value, i) => '<td class="' + cls[i] + '">' + e(value == null ? '' : value) + '</td>').join('') + '</tr>').join('')
+    : '<tr><td colspan="' + selectedHeaders.length + '" class="none">No records for this period.</td></tr>';
+  const keepTogether = rows.length <= 8 ? ' keep-together' : '';
+  return '<table class="data' + keepTogether + '"><colgroup>' + cls.map((c, i) => '<col class="' + c + '" style="width:' + widths[i] + '%">').join('') + '</colgroup><thead><tr>' + selectedHeaders.map((h, i) => '<th class="' + cls[i] + '">' + e(h) + '</th>').join('') +
+    '</tr></thead><tbody>' + body + '</tbody></table>';
 }
 
-// Summary cards: balanced rows (max 4 per row, e.g. 5 cards = 3 + 2) and every card stretches
-// so each row fills the full width (12-column grid, a card spans 12 / cards-in-its-row).
-function crmPdfStatsHTML(stats) {
-  const e = crmEscape, n = stats.length;
-  const rowCount = Math.max(1, Math.ceil(n / 4));
-  const spans = [];
-  let left = n;
-  for (let r = 0; r < rowCount; r++) {
-    const size = Math.ceil(left / (rowCount - r));
-    for (let k = 0; k < size; k++) spans.push(12 / size);
-    left -= size;
-  }
-  return '<div class="stats" style="grid-template-columns:repeat(12,1fr)">' + stats.map((s, i) =>
-    '<div class="st" style="grid-column:span ' + spans[i] + '"><span>' + e(s[0]) + '</span><b>' + e(s[1]) + '</b></div>').join('') + '</div>';
-}
+function crmPdfSection(d, index, generated) {
+  const T = d.table, e = crmEscape, sections = [];
+  let sectionNo = 1;
+  const heading = title => '<h3 class="section-title">' + (sectionNo++) + '. ' + e(title) + '</h3>';
+  sections.push(heading('Summary'), crmPdfTable(['Metric', 'Result'], d.stats.map(s => [s[0], s[1]])));
 
-// Load the PDF layout from its CSS file and insert only the generated footer text.
-async function crmLoadPdfStylesheet(generated) {
+  // Place the short financial table beside the summary so it does not become an isolated last-page section.
+  if (T.headers && T.headers.length && /financial summary/i.test(T.title || '')) {
+    const rows = T.rows.map(r => T.headers.map((_, i) => r[i] == null ? '' : r[i]));
+    if (T.foot) rows.push(T.headers.map((_, i) => T.foot[i] == null ? '' : T.foot[i]));
+    sections.push(heading(T.title), crmPdfTable(T.headers, rows));
+  }
+
+  if (d.perf && d.perf.length) {
+    const rows = [];
+    d.perf.forEach(p => p.items.forEach(i => rows.push([p.title + ' - ' + i.label, i.pct, i.note || ''])));
+    sections.push(heading('Performance indicators'), crmPdfTable(['Measure', 'Rate', 'Comparison'], rows));
+  }
+  if (d.charts && d.charts.length) {
+    sections.push(heading('Analytical breakdowns'));
+    d.charts.forEach(c => {
+      const segmented = c.items.some(i => Array.isArray(i.segments) && i.segments.length);
+      const rows = c.items.flatMap(i => Array.isArray(i.segments) && i.segments.length
+        ? i.segments.map(segment => [i.label + ' — ' + segment.label, segment.count])
+        : [[i.label, i.display != null ? i.display : i.count]]);
+      sections.push('<h4>' + e(c.title) + '</h4>' + crmPdfTable(['Category', segmented ? 'Count' : 'Value'], rows));
+    });
+  }
+  if (T.headers && T.headers.length && !/financial summary/i.test(T.title || '')) {
+    const rows = T.rows.map(r => T.headers.map((_, i) => r[i] == null ? '' : r[i]));
+    if (T.foot) rows.push(T.headers.map((_, i) => T.foot[i] == null ? '' : T.foot[i]));
+    sections.push(heading(T.title || 'Records'), crmPdfTable(T.headers, rows));
+  }
+
+  return '<article class="report' + (index ? ' report-next' : '') + '">' +
+    '<header class="report-header"><h1>' + e(CRM_BUSINESS_NAME.toUpperCase()) + '</h1><h2>' + e(d.title) + '</h2>' +
+    '<p class="period"><b>' + e(crmPeriodLabel(d)) + ':</b> ' + e(d.range) + '</p>' +
+    '<p class="generated">Generated by ' + e(d.user) + ' | ' + e(generated) + '</p></header>' + sections.join('') + '</article>';
+}
+// Load the print layout; the generated timestamp and user are shown in the report header.
+async function crmLoadPdfStylesheet() {
   const response = await fetch(new URL(CRM_PDF_CSS, document.baseURI), { cache: 'no-store' });
   if (!response.ok) throw new Error('Could not load PDF CSS (' + response.status + ').');
-  const css = await response.text();
-  const footerToken = '"__CRM_PDF_GENERATED_FOOTER__"';
-  if (!css.includes(footerToken)) throw new Error('The PDF CSS footer placeholder is missing.');
-  return css.replace(footerToken, crmCssStr(generated));
+  return response.text();
 }
 async function crmDownloadReportPDF() {
   const list = crmAllReports(), e = crmEscape;
   const first = list[0];
-  // each tab sizes its own summary cards (max 4 per row) so they always fill the full width
-  const maxStats = Math.max(1, ...list.map(d => d.stats.length));
 
-  // ONE footer line for the whole document (the time is the moment of the download)
-  const generated = 'Generated ' + first.today + ', ' + crmNowTime() + '  \u00b7  by ' + first.user;
-  const statCols = Math.min(maxStats, 4);
+  const generatedAt = first.today + ', ' + crmNowTime();
   let pdfCss;
   try {
-    pdfCss = await crmLoadPdfStylesheet(generated);
+    pdfCss = await crmLoadPdfStylesheet();
   } catch (error) {
     console.error('Unable to load PDF stylesheet:', error);
     if (window.crmToast) window.crmToast('Could not load the PDF stylesheet. Check that DownloadExport.css is in all-pages-css and try again.', 'error');
@@ -895,8 +902,8 @@ async function crmDownloadReportPDF() {
   }
   const title = crmFileName(crmPackName(list), 'pdf').replace(/\.pdf$/, '');
 
-  const html = '<!DOCTYPE html><html><head><meta charset="utf-8"><title>' + e(title) + '</title><style>' + pdfCss + CRM_PDF_EXTRA_CSS + '</style></head><body style="--stat-cols:' + statCols + '">' +
-    list.map(d => crmPdfSection(d)).join('') +
+  const html = '<!DOCTYPE html><html><head><meta charset="utf-8"><title>' + e(title) + '</title><style>' + pdfCss + CRM_PDF_EXTRA_CSS + '</style></head><body>' +
+    list.map((d, i) => crmPdfSection(d, i, generatedAt)).join('') +
     '</body></html>';
 
   crmPrintHTML(html, title);
@@ -906,7 +913,7 @@ async function crmDownloadReportPDF() {
 if (!window.__crmDownloadExportBound) {
   window.__crmDownloadExportBound = true;
   document.addEventListener('click', function (e) {
-    if (e.target.closest('#exportCsvBtn')) crmExportReportExcel();
+    if (e.target.closest('#exportCsvBtn')) crmExportReportCSV();
     if (e.target.closest('#downloadPdfBtn')) crmDownloadReportPDF();
   });
 }

@@ -99,12 +99,16 @@ function legal_date(array $doc): string
     }
 
     document.getElementById('backBtn').addEventListener('click', function () {
-      if (window.history.length > 1) { window.history.back(); return; }
-      window.close();
-      setTimeout(function () {
-        var ref = document.referrer;
-        window.location.href = ref && ref.indexOf(window.location.origin) === 0 ? ref : 'login.php';
-      }, 200);
+      var fallback = new URL('login.php', window.location.href).href;
+      var destination = fallback;
+      try {
+        var referrer = new URL(document.referrer);
+        var authPage = ['login.php', 'signup.php'].indexOf(referrer.pathname.split('/').pop().toLowerCase()) !== -1;
+        if (referrer.origin === window.location.origin && authPage) {
+          destination = referrer.href;
+        }
+      } catch (e) { /* no usable referrer: use the Login page fallback */ }
+      window.location.replace(destination);
     });
   </script>
 </body>

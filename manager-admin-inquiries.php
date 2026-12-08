@@ -164,7 +164,7 @@ if ($action === 'reassign') {
 
     $db->beginTransaction();
     try {
-        $cur = $db->prepare("SELECT event_name, inquiry_ref, customer_id, customer_name, notes, assigned_staff_id, assigned_staff_name
+        $cur = $db->prepare("SELECT event_name, arrangement, inquiry_ref, customer_id, customer_name, notes, assigned_staff_id, assigned_staff_name
                              FROM leads WHERE `$LEAD_PK` = ? FOR UPDATE");
         $cur->execute([$id]);
         $lead = $cur->fetch();
@@ -191,7 +191,7 @@ if ($action === 'reassign') {
             $ref = $lead['inquiry_ref'] ?: 'INQ-' . str_pad((string)$id, 4, '0', STR_PAD_LEFT);
             $db->prepare("INSERT INTO `$DB_CRM`.cib_conversations (customer_id, title, reference, status, created_at, updated_at, inquiry_id)
                           VALUES (?,?,?,?,?,?,?)")
-               ->execute([$lead['customer_id'], $lead['event_name'], $ref, 'Active', now(), now(), $id]);
+               ->execute([$lead['customer_id'], arrangementInquiryTitle($lead['arrangement'] ?? '', $lead['event_name'] ?? ''), $ref, 'Active', now(), now(), $id]);
             $convId = (int)$db->lastInsertId();
             if (trim((string)$lead['notes']) !== '') {
                 $db->prepare("INSERT INTO `$DB_CRM`.cib_messages (conversation_id, sender_type, sender_name, message, created_at) VALUES (?,?,?,?,?)")
@@ -199,7 +199,7 @@ if ($action === 'reassign') {
             }
             // Welcome: the first thing the customer sees in the new chat.
             $db->prepare("INSERT INTO `$DB_CRM`.cib_messages (conversation_id, sender_type, sender_name, message, created_at) VALUES (?,?,?,?,?)")
-               ->execute([$convId, 'staff', $newName, nfWelcomeMessage((string)($lead['event_name'] ?? ''), $newName), now()]);
+               ->execute([$convId, 'staff', $newName, nfWelcomeMessage(arrangementInquiryTitle($lead['arrangement'] ?? '', $lead['event_name'] ?? ''), $newName), now()]);
         }
         $db->commit();
     } catch (Throwable $e) {
@@ -208,7 +208,7 @@ if ($action === 'reassign') {
     }
     // Bell: the new Sales Staff, the one who lost it, the customer, and the other Admin / Manager.
     $nfRef = !empty($lead['inquiry_ref']) ? $lead['inquiry_ref'] : 'INQ-' . str_pad((string)$id, 4, '0', STR_PAD_LEFT);
-    $nfEvent = trim((string)($lead['event_name'] ?? '')) !== '' ? $lead['event_name'] : 'an event';
+    $nfEvent = arrangementInquiryTitle($lead['arrangement'] ?? '', $lead['event_name'] ?? '');
     $nfPrevId = (int)($lead['assigned_staff_id'] ?? 0);
     $nfPrevName = trim((string)($lead['assigned_staff_name'] ?? ''));
     $nfBase = ['type' => 'lead', 'kind' => 'inquiry', 'ref' => $nfRef, 'exclude_user_id' => $user['id']];
@@ -230,7 +230,7 @@ if ($action === 'reassign') {
         'user_ids' => !empty($lead['customer_id']) ? [(int)$lead['customer_id']] : [],
         'customer' => [
             'title' => 'Your inquiry has a new contact',
-            'message' => $newName . ' is now handling your inquiry for ' . $nfEvent . '.',
+            'message' => $newName . ' is now handling your ' . strtolower($nfEvent) . '.',
         ],
     ]);
     out(['success' => true, 'message' => 'Inquiry reassigned.']);

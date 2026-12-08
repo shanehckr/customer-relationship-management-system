@@ -72,6 +72,33 @@ const BUFFET_FEE_BRACKETS = [[25, 1000], [50, 1500], [75, 2000], [100, 2500], [1
 function arrangementIsPickup($arrangement): bool { return stripos((string)$arrangement, 'pick') !== false; }
 function arrangementIsDelivery($arrangement): bool { return !arrangementIsPickup($arrangement) && stripos((string)$arrangement, 'deliver') !== false; }
 
+/** Display title for an inquiry, always derived from its saved service arrangement. */
+function arrangementInquiryTitle($arrangement, $eventName): string {
+    if (arrangementIsPickup($arrangement)) return 'Pickup Inquiry';
+    if (arrangementIsDelivery($arrangement)) return 'Delivery Inquiry';
+    $eventName = trim((string)$eventName);
+    return $eventName !== '' ? 'Catering Inquiry: ' . $eventName : 'Catering Inquiry';
+}
+
+/** Customer-facing service wording for lifecycle messages. */
+function arrangementOrderLabel($arrangement, $name = ''): string {
+    if (arrangementIsPickup($arrangement)) return 'your pickup order';
+    if (arrangementIsDelivery($arrangement)) return 'your delivery order';
+    $name = trim((string)$name);
+    return $name !== '' ? 'your catering service for ' . $name : 'your catering service';
+}
+function arrangementServiceLabel($arrangement, $name = ''): string {
+    if (arrangementIsPickup($arrangement)) return 'pickup order';
+    if (arrangementIsDelivery($arrangement)) return 'delivery order';
+    $name = trim((string)$name);
+    return $name !== '' ? 'catering service for ' . $name : 'catering service';
+}
+function arrangementDateLabel($arrangement): string {
+    if (arrangementIsPickup($arrangement)) return 'pickup date';
+    if (arrangementIsDelivery($arrangement)) return 'delivery date';
+    return 'event date';
+}
+
 /** Starting additional fee + a short note, from the arrangement and the customer's PAX. Sales staff can edit it on Delivery and Buffet with Setup. */
 function serviceFeeFor($arrangement, $pax): array {
     if (arrangementIsPickup($arrangement)) return ['fee' => 0, 'note' => 'Customer pickup has no additional fee.'];
@@ -131,7 +158,7 @@ function requireSalesStaff(): array {
 /** One lead row -> the field names pages.js already reads (crmInquiryFields / crmAvCardHTML). */
 function shapeLead(array $r): array {
     $idVal = (int)($r['lead_id'] ?? $r['id'] ?? 0);
-    $ref = !empty($r['inquiry_ref']) ? $r['inquiry_ref'] : 'INQ-' . str_pad((string)$idVal, 4, '0', STR_PAD_LEFT);
+    $ref = firstOf($r, ['inquiry_ref', 'inquiry_reference']) ?: 'INQ-' . str_pad((string)$idVal, 4, '0', STR_PAD_LEFT);
     $arrangementDetails = $r['delivery_details'] ?? null;
     if (is_string($arrangementDetails)) {
         $decoded = json_decode($arrangementDetails, true);
@@ -149,6 +176,7 @@ function shapeLead(array $r): array {
         'customer_email' => $r['customer_email'] ?? '',
         'event_name'     => $r['event_name'],
         'event_title'    => $r['event_name'],
+        'inquiry_title'  => arrangementInquiryTitle($arrangement, $r['event_name'] ?? ''),
         'event_date'     => $r['event_date'],
         'event_time'     => substr((string)($r['event_time'] ?? ''), 0, 5),            // "14:30" or ''
         'event_time_display' => eventTimeDisplay($r['event_time'] ?? ''),               // "2:30 PM" or ''
@@ -188,15 +216,13 @@ function shapeLead(array $r): array {
 
 /** General status is derived from authoritative workflow state; stage remains the detailed workflow value. */
 function inquiryGeneralStatus(string $stage, bool $hasBooking = false): string {
-    if ($stage === 'Cancelled') return 'Cancelled';
-    if ($stage === 'Declined') return 'Declined';
+    if ($stage === 'Cancelled' || $stage === 'Declined') return 'Cancelled';
     if ($hasBooking) return 'Confirmed';
     return 'In Progress';
 }
 
 function inquiryWorkflowLabel(string $stage, ?array $quote = null, bool $hasBooking = false): string {
-    if ($stage === 'Cancelled') return 'Cancelled';
-    if ($stage === 'Declined') return 'Declined';
+    if ($stage === 'Cancelled' || $stage === 'Declined') return 'Cancelled';
     if ($hasBooking) return 'Booking Confirmed';
     if ($quote && ($quote['status'] ?? '') === 'Accepted') return 'Quotation Accepted';
     return match ($stage) {

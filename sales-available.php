@@ -25,7 +25,19 @@ if ($action === 'available') {
 
 if ($action === 'claim') {
     if ($_SERVER['REQUEST_METHOD'] !== 'POST') fail('POST required.', 405);
-    $id = leadIdFromRef((string)($_POST['inquiry_ref'] ?? ''));
+    $reference = trim((string)($_POST['inquiry_ref'] ?? ''));
+    $id = 0;
+    if ($reference !== '') {
+        // Available Inquiry cards submit the public reference (including EK-YYYY-XXXXX refs).
+        // Resolve that exact value first; it is not the internal numeric lead ID.
+        $lookup = $db->prepare('SELECT `' . $LEAD_PK . '` FROM leads WHERE inquiry_ref = ? OR inquiry_reference = ? LIMIT 1');
+        $lookup->execute([$reference, $reference]);
+        $id = (int)$lookup->fetchColumn();
+
+        // Older installations/cards may still send the legacy INQ-0007 form or a plain ID.
+        if (!$id && preg_match('/^INQ-(\d+)$/i', $reference, $legacy)) $id = (int)$legacy[1];
+        elseif (!$id && ctype_digit($reference)) $id = (int)$reference;
+    }
     if (!$id) fail('Inquiry not found.', 404);
 
     try {
@@ -49,7 +61,7 @@ if ($action === 'claim') {
            ->execute([$id, $staff['id'], $staff['id'], 'Accepted available inquiry']);
 
         // The customer's inbox conversation is created ONLY now, after a staff accepted.
-        $ls = $db->prepare("SELECT event_name, inquiry_ref, customer_id, customer_name, notes FROM leads WHERE `$LEAD_PK` = ?");
+        $ls = $db->prepare("SELECT event_name, arrangement, inquiry_ref, customer_id, customer_name, notes FROM leads WHERE `$LEAD_PK` = ?");
         $ls->execute([$id]);
         $lead = $ls->fetch();
         if ($lead === false) throw new RuntimeException('The claimed inquiry could not be loaded.');
@@ -60,7 +72,7 @@ if ($action === 'claim') {
             $ref = $lead['inquiry_ref'] ?: 'INQ-' . str_pad((string)$id, 4, '0', STR_PAD_LEFT);
             $db->prepare("INSERT INTO `$DB_CRM`.cib_conversations (customer_id, title, reference, status, created_at, updated_at, inquiry_id)
                           VALUES (?,?,?,?,?,?,?)")
-               ->execute([$lead['customer_id'], $lead['event_name'], $ref, 'Active', now(), now(), $id]);
+               ->execute([$lead['customer_id'], arrangementInquiryTitle($lead['arrangement'] ?? '', $lead['event_name'] ?? ''), $ref, 'Active', now(), now(), $id]);
             $convId = (int)$db->lastInsertId();
             if (trim((string)$lead['notes']) !== '') {
                 $db->prepare("INSERT INTO `$DB_CRM`.cib_messages (conversation_id, sender_type, sender_name, message, created_at) VALUES (?,?,?,?,?)")
@@ -68,7 +80,7 @@ if ($action === 'claim') {
             }
             // Welcome: the first thing the customer sees in the new chat.
             $db->prepare("INSERT INTO `$DB_CRM`.cib_messages (conversation_id, sender_type, sender_name, message, created_at) VALUES (?,?,?,?,?)")
-               ->execute([$convId, 'staff', $staff['name'], nfWelcomeMessage((string)($lead['event_name'] ?? ''), $staff['name']), now()]);
+               ->execute([$convId, 'staff', $staff['name'], nfWelcomeMessage(arrangementInquiryTitle($lead['arrangement'] ?? '', $lead['event_name'] ?? ''), $staff['name']), now()]);
         }
         $db->commit();
     } catch (Throwable $e) {
@@ -85,7 +97,7 @@ if ($action === 'claim') {
 // Bell: the customer hears who handles the inquiry; Admin and Manager see it too.
 $lead = is_array($lead) ? $lead : [];
 $nfRef = !empty($lead['inquiry_ref']) ? $lead['inquiry_ref'] : 'INQ-' . str_pad((string)$id, 4, '0', STR_PAD_LEFT);
-$nfEvent = trim((string)($lead['event_name'] ?? '')) !== '' ? $lead['event_name'] : 'an event';
+$nfEvent = arrangementInquiryTitle($lead['arrangement'] ?? '', $lead['event_name'] ?? '');
 try {
     notifySend($db, [
         'type' => 'lead', 'kind' => 'inquiry', 'ref' => $nfRef,
@@ -95,7 +107,7 @@ try {
         'exclude_user_id' => $staff['id'],
         'customer' => [
             'title' => 'Your inquiry is being handled',
-            'message' => $staff['name'] . ' from our sales team is now handling your inquiry for ' . $nfEvent . '. You can chat with them in your Inbox.',
+            'message' => $staff['name'] . ' from our sales team is now handling your ' . strtolower($nfEvent) . '. You can chat with them in your Inbox.',
         ],
     ]);
 } catch (Throwable $e) {

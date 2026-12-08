@@ -201,11 +201,13 @@ function shapeRow(array $r, string $refKey, string $refPrefix, string $subjectKe
     if ($name === '') $name = trim((string)($r['lead_customer_name'] ?? ''));
     $last = (string)$r['last_message'];
     if ($last === '' && !empty($r['last_attachments'])) $last = 'Sent an attachment';
+    $subject = (!$isTicket && !empty($r['inquiry_title'])) ? $r['inquiry_title'] : $r[$subjectKey];
     $row = [
         'id' => (int)$r['id'],
         'customer_id' => (int)$r['customer_id'],
         'reference' => $r[$refKey] ?: $refPrefix . str_pad((string)$r['id'], 4, '0', STR_PAD_LEFT),
-        'subject' => $r[$subjectKey],
+        'subject' => $subject,
+        'title' => $subject,
         'status' => $r['status'],
         'customer_name' => $name !== '' ? $name : 'Customer #' . $r['customer_id'],
         'customer_email' => (string)($r['customer_email'] ?? ''),
@@ -228,8 +230,13 @@ function shapeRow(array $r, string $refKey, string $refPrefix, string $subjectKe
 
 /** Sales conversations (alias cv) with customer, last message, handling staff and unread count. */
 function conversationQuery(AppDatabase $db, string $where, array $args): array {
-    global $CUSTOMER_TABLE, $CUSTOMER_ID_COL, $CUSTOMER_NAME_SQL, $CUSTOMER_EMAIL_COL, $CUSTOMER_PHOTO_SQL;
+    global $DB_NAME, $CUSTOMER_TABLE, $CUSTOMER_ID_COL, $CUSTOMER_NAME_SQL, $CUSTOMER_EMAIL_COL, $CUSTOMER_PHOTO_SQL;
     $base = "cv.id, cv.customer_id, cv.title, cv.reference, cv.status, cv.inquiry_id, cv.created_at, cv.updated_at,
+        (SELECT CASE WHEN LOWER(COALESCE(l.arrangement,'')) LIKE '%pick%' THEN 'Pickup Inquiry'
+                     WHEN LOWER(COALESCE(l.arrangement,'')) LIKE '%deliver%' THEN 'Delivery Inquiry'
+                     WHEN NULLIF(TRIM(COALESCE(l.event_name,'')), '') IS NOT NULL THEN l.event_name
+                     ELSE 'Catering Inquiry' END
+         FROM `$DB_NAME`.leads l WHERE l.lead_id = cv.inquiry_id LIMIT 1) AS inquiry_title,
         (SELECT m.message FROM cib_messages m WHERE m.conversation_id = cv.id ORDER BY m.id DESC LIMIT 1) AS last_message,
         (SELECT m.sender_id FROM cib_messages m WHERE m.conversation_id = cv.id ORDER BY m.id DESC LIMIT 1) AS last_sender_id,
         (SELECT m.attachments FROM cib_messages m WHERE m.conversation_id = cv.id ORDER BY m.id DESC LIMIT 1) AS last_attachments,

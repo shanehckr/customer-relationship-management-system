@@ -19,13 +19,21 @@ require __DIR__ . '/quotations-schema.php';
 ensureBookingsSchema($db);
 ensureQuotationsSchema($db);
 
-$customerId = (int)sessionFirst(['customer_id', 'user_id', 'id']);
-if (!$customerId) {
-    // TESTING only - same as customer-bookings-api.php / customer-inquiries-api.php.
-    // Set to 0 (or delete these lines) before going live.
-    $TEST_CUSTOMER_ID = 1;
-    if ($TEST_CUSTOMER_ID) $customerId = (int)$TEST_CUSTOMER_ID;
-    else fail('Please log in again.', 401);
+$customerId = $_SESSION['user_id'] ?? 0;
+if (!is_int($customerId) || $customerId < 1) fail('Please log in again.', 401);
+
+$identity = $db->prepare('SELECT u.account_status, u.role_id, r.role_name
+                          FROM users u JOIN roles r ON r.role_id = u.role_id
+                          WHERE u.user_id = ? LIMIT 1');
+$identity->execute([$customerId]);
+$account = $identity->fetch();
+if (!$account || $account['account_status'] !== 'Active'
+    || (int)$account['role_id'] !== (int)($_SESSION['role_id'] ?? 0)
+    || strtolower(trim((string)$account['role_name'])) !== strtolower(trim((string)($_SESSION['role_name'] ?? '')))) {
+    fail('Please log in again.', 401);
+}
+if (strtolower(trim((string)$account['role_name'])) !== 'customer') {
+    fail('You are not authorized to view customer information.', 403);
 }
 
 if (($_GET['action'] ?? 'summary') !== 'summary') fail('Unknown action.', 400);
@@ -83,7 +91,8 @@ $booking = null;
 $st = $db->prepare("SELECT * FROM bookings
     WHERE customer_id = ?
       AND LOWER(COALESCE(booking_status, '')) NOT IN ('completed', 'cancelled', 'canceled')
-      AND (event_date IS NULL OR event_date >= CURDATE())
+      AND event_date IS NOT NULL
+      AND event_date >= CURDATE()
     ORDER BY event_date IS NULL, event_date ASC, booking_id ASC
     LIMIT 1");
 $st->execute([$customerId]);
@@ -105,11 +114,11 @@ if ($b = $st->fetch()) {
     ];
 }
 
-/* ---- newest inquiry that is still open (not Confirmed / Completed / Declined) ---- */
+/* ---- newest inquiry that is still open (not Confirmed / Completed / Cancelled) ---- */
 $inquiry = null;
 $st = $db->prepare("SELECT * FROM leads
     WHERE customer_id = ?
-      AND stage NOT IN ('Confirmed', 'Completed', 'Declined')
+      AND stage NOT IN ('Confirmed', 'Completed', 'Declined', 'Cancelled')
     ORDER BY created_at DESC, `$LEAD_PK` DESC
     LIMIT 1");
 $st->execute([$customerId]);
@@ -125,6 +134,7 @@ if ($l = $st->fetch()) {
         'inquiry_id'          => $id,
         'reference'           => $ref,
         'event_name'          => $l['event_name'],
+        'inquiry_title'       => arrangementInquiryTitle($l['arrangement'] ?? '', $l['event_name'] ?? ''),
         'event_datetime'      => homeDateTime($l['event_date'], ''),
         'venue'               => $l['event_location'],
         'service_arrangement' => homeArrangement($l['arrangement']),
@@ -138,12 +148,14 @@ $declined = null;
 if (!$booking && !$inquiry) {
     $st = $db->prepare("SELECT * FROM leads WHERE customer_id = ? ORDER BY created_at DESC, `$LEAD_PK` DESC LIMIT 1");
     $st->execute([$customerId]);
-    if (($d = $st->fetch()) && $d['stage'] === 'Declined') {
+    if (($d = $st->fetch()) && in_array($d['stage'], ['Declined', 'Cancelled'], true)) {
         $did = (int)$d[$LEAD_PK];
         $declined = [
             'reference'  => !empty($d['inquiry_ref']) ? $d['inquiry_ref'] : 'INQ-' . str_pad((string)$did, 4, '0', STR_PAD_LEFT),
             'event_name' => $d['event_name'],
+            'inquiry_title' => arrangementInquiryTitle($d['arrangement'] ?? '', $d['event_name'] ?? ''),
             'reason'     => (string)($d['decline_reason'] ?? ''),
+            'status'     => 'Cancelled',
         ];
     }
 }

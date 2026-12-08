@@ -16,24 +16,24 @@ function bookingProgressKind(string $arrangement): string {
     return 'generic';
 }
 
-/** The steps staff can mark, in order: [ ['key','label','button','title','notify'], ... ]  ({event} in notify = the event name). */
+/** The steps staff can mark, in order: [ ['key','label','button','title','notify'], ... ]. */
 function bookingProgressSteps(string $kind): array {
     $s = fn($key, $label, $button, $title, $notify) => ['key' => $key, 'label' => $label, 'button' => $button, 'title' => $title, 'notify' => $notify];
-    $prep = $s('preparing', 'Preparing Food', 'Mark as preparing', 'We are preparing your food', 'We started preparing the food for {event}.');
+    $prep = $s('preparing', 'Preparing Food', 'Mark as preparing', 'We are preparing your food', 'We have started preparing your food.');
     switch ($kind) {
         case 'pickup': return [$prep,
-            $s('ready_pickup', 'Ready for Pickup', 'Mark as ready for pickup', 'Your order is ready for pickup', 'Your order for {event} is ready for pickup.'),
-            $s('picked_up', 'Picked Up', 'Mark as picked up', 'Order picked up', 'Thank you! Your order for {event} was picked up.')];
+            $s('ready_pickup', 'Ready for Pickup', 'Mark as ready for pickup', 'Your order is ready for pickup', 'Your pickup order is ready for pickup.'),
+            $s('picked_up', 'Picked Up', 'Mark as picked up', 'Order picked up', 'Thank you! Your pickup order has been picked up.')];
         case 'delivery': return [$prep,
-            $s('out_for_delivery', 'Out for Delivery', 'Mark as out for delivery', 'Your order is on its way', 'Your order for {event} is out for delivery.'),
-            $s('delivered', 'Delivered', 'Mark as delivered', 'Order delivered', 'Your order for {event} was delivered. Enjoy!')];
+            $s('out_for_delivery', 'Out for Delivery', 'Mark as out for delivery', 'Your order is on its way', 'Your delivery order is on its way.'),
+            $s('delivered', 'Delivered', 'Mark as delivered', 'Order delivered', 'Your delivery order has been delivered. Enjoy!')];
         case 'buffet': return [$prep,
-            $s('on_the_way', 'On the Way', 'Mark as on the way', 'Our team is on the way', 'Our team is on the way to your venue for {event}.'),
-            $s('setting_up', 'Setting Up', 'Mark as setting up', 'Setting up your event', 'Our team is setting up at your venue for {event}.'),
-            $s('served', 'Event Served', 'Mark event as served', 'Your event was served', 'Your event {event} has been served. Thank you for choosing us!')];
+            $s('on_the_way', 'On the Way', 'Mark as on the way', 'Our team is on the way', 'Our team is on the way to your venue.'),
+            $s('setting_up', 'Setting Up', 'Mark as setting up', 'Setting up your event', 'Our team is setting up at your venue.'),
+            $s('served', 'Event Served', 'Mark event as served', 'Your event was served', 'Your catering service has been completed. Thank you for choosing us!')];
         default: return [$prep,
-            $s('ready', 'Ready', 'Mark as ready', 'Your order is ready', 'Your order for {event} is ready.'),
-            $s('done', 'Completed', 'Mark as done', 'Order completed', 'Your order for {event} is complete. Thank you!')];
+            $s('ready', 'Ready', 'Mark as ready', 'Your order is ready', 'Your order is ready.'),
+            $s('done', 'Completed', 'Mark as done', 'Order completed', 'Your order is complete. Thank you!')];
     }
 }
 

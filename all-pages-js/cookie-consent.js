@@ -1,5 +1,5 @@
 /**
- * cookie-consent.js - "Privacy Preference Center" modal (Accept All / Decline Non Essential / Confirm My Choices).
+ * cookie-consent.js - "Privacy Preference Center" banner (Accept All / Decline Non Essential / Confirm My Choices).
  *
  * Add it to a page with:
  *   <link rel="stylesheet" href="all-pages-css/cookie-consent.css">
@@ -8,13 +8,13 @@
  *           data-logo="icons/logo.svg"                        (optional - image shown instead of the text)
  *           data-privacy-url="terms.php#privacy"></script>   (optional - the "Privacy Policy" link; this is the default)
  *
- * The choice is saved in a cookie called "cookie_consent" for 180 days, so the modal does not come back.
- * Closing the modal with the X saves nothing, so it appears again on the next visit.
+ * The choice is saved in a cookie called "cookie_consent" for 180 days, so the banner does not come back.
+ * Closing the banner with the X saves nothing, so it appears again on the next visit.
  *
  * Use it from your own scripts:
  *   window.cookieConsent.get()                 -> { necessary: true, functional: true|false } or null (not chosen yet)
  *   window.cookieConsent.allows('functional')  -> true if that category was accepted
- *   window.cookieConsent.open()                -> open the modal again (e.g. from a "Cookie settings" link)
+ *   window.cookieConsent.open()                -> open the banner again (e.g. from a "Cookie settings" link)
  *   Any element with the attribute data-cookie-settings also opens it when clicked.
  *
  * The PHP session cookie is strictly necessary (it keeps the user logged in), so it is always set.
@@ -89,32 +89,44 @@
     return node;
   }
 
-  /* ------------------------------------------------------------------ modal */
-  var overlay = null;
+  /* ------------------------------------------------------------------ banner */
+  var banner = null;
+  var preferences = null;
   var lastFocused = null;
 
-  function closeModal() {
-    if (!overlay) return;
-    var node = overlay;
-    overlay = null;
-    node.classList.remove('is-visible');
-    document.documentElement.classList.remove('cc-lock');
+  function removeConsentUi(restoreFocus) {
+    if (preferences && preferences.parentNode) preferences.parentNode.removeChild(preferences);
+    if (banner && banner.parentNode) banner.parentNode.removeChild(banner);
+    preferences = null;
+    banner = null;
     document.removeEventListener('keydown', onKeydown, true);
-    setTimeout(function () {
-      if (node.parentNode) node.parentNode.removeChild(node);
-    }, 200);
-    if (lastFocused && lastFocused.focus) lastFocused.focus();
+    if (restoreFocus && lastFocused && lastFocused !== document.body && document.contains(lastFocused) && lastFocused.focus) {
+      lastFocused.focus();
+    }
+    lastFocused = null;
+  }
+
+  function closeBanner() {
+    removeConsentUi(true);
+  }
+
+  function closePreferences() {
+    if (preferences && preferences.parentNode) preferences.parentNode.removeChild(preferences);
+    preferences = null;
+    if (banner) banner.hidden = false;
+    document.removeEventListener('keydown', onKeydown, true);
+    var manage = banner && banner.querySelector('[data-action="manage"]');
+    if (manage) manage.focus();
   }
 
   function onKeydown(e) {
-    if (!overlay) return;
     if (e.key === 'Escape') {
-      closeModal();
+      if (preferences) closePreferences();
+      else if (banner) closeBanner();
       return;
     }
-    if (e.key !== 'Tab') return;
-    // Keep keyboard focus inside the modal.
-    var focusable = overlay.querySelectorAll('button:not([disabled]), a[href], input:not([disabled])');
+    if (e.key !== 'Tab' || !preferences) return;
+    var focusable = preferences.querySelectorAll('button:not([disabled]), a[href], input:not([disabled])');
     if (!focusable.length) return;
     var first = focusable[0];
     var last = focusable[focusable.length - 1];
@@ -174,25 +186,22 @@
 
   function readSwitches() {
     var choices = {};
-    overlay.querySelectorAll('input[data-category]').forEach(function (input) {
+    preferences.querySelectorAll('input[data-category]').forEach(function (input) {
       choices[input.getAttribute('data-category')] = input.checked;
     });
     return choices;
   }
 
-  function openModal() {
-    if (overlay) return;
-    lastFocused = document.activeElement;
+  function openPreferences() {
+    if (!banner || preferences) return;
     var current = getConsent();
-
-    overlay = el('div', 'cc-overlay');
-
-    var dialog = el('div', 'cc-dialog');
+    banner.hidden = true;
+    preferences = el('div', 'cc-preferences-overlay');
+    var dialog = el('section', 'cc-preferences-dialog');
     dialog.setAttribute('role', 'dialog');
     dialog.setAttribute('aria-modal', 'true');
     dialog.setAttribute('aria-labelledby', 'ccTitle');
 
-    /* header: logo / brand + close button */
     var header = el('div', 'cc-header');
     if (LOGO) {
       var logo = document.createElement('img');
@@ -205,18 +214,15 @@
     }
     var closeBtn = el('button', 'cc-close');
     closeBtn.type = 'button';
-    closeBtn.setAttribute('aria-label', 'Close');
+    closeBtn.setAttribute('aria-label', 'Close preferences');
     closeBtn.innerHTML = '&times;';
-    closeBtn.addEventListener('click', closeModal);
+    closeBtn.addEventListener('click', closePreferences);
     header.appendChild(closeBtn);
 
-    /* scrollable content */
     var content = el('div', 'cc-content');
-
     var title = el('h2', 'cc-title', 'Privacy Preference Center');
     title.id = 'ccTitle';
     content.appendChild(title);
-
     var intro = el('p', 'cc-intro',
       'When you visit this website, it may store or retrieve information in your browser, mostly in the ' +
       'form of cookies. This information is mostly used to make the site work the way you expect. You can ' +
@@ -231,56 +237,76 @@
       intro.appendChild(policy);
     }
     content.appendChild(intro);
-
-    var acceptAll = el('button', 'cc-btn', 'Accept All');
-    acceptAll.type = 'button';
-    acceptAll.addEventListener('click', function () {
-      var all = {};
-      CATEGORIES.forEach(function (c) { all[c.id] = true; });
-      saveConsent(all);
-      closeModal();
-    });
-    content.appendChild(acceptAll);
-
     content.appendChild(el('h3', 'cc-subtitle', 'Manage Consent Preferences'));
-
     var list = el('div', 'cc-cats');
     CATEGORIES.forEach(function (c) { list.appendChild(buildCategory(c, current)); });
     content.appendChild(list);
 
-    /* footer */
     var footer = el('div', 'cc-footer');
-
-    var decline = el('button', 'cc-btn', 'Decline Non Essential Cookies');
+    var decline = el('button', 'cc-btn cc-btn--secondary', 'Decline Non-Essential Cookies');
     decline.type = 'button';
-    decline.addEventListener('click', function () {
-      saveConsent({});
-      closeModal();
-    });
-
+    decline.addEventListener('click', function () { saveConsent({}); closeBanner(); });
     var confirm = el('button', 'cc-btn', 'Confirm My Choices');
     confirm.type = 'button';
-    confirm.addEventListener('click', function () {
-      saveConsent(readSwitches());
-      closeModal();
-    });
-
+    confirm.addEventListener('click', function () { saveConsent(readSwitches()); closeBanner(); });
     footer.appendChild(decline);
     footer.appendChild(confirm);
 
     dialog.appendChild(header);
     dialog.appendChild(content);
     dialog.appendChild(footer);
-    overlay.appendChild(dialog);
-    document.body.appendChild(overlay);
-
-    document.documentElement.classList.add('cc-lock');
+    preferences.appendChild(dialog);
+    document.body.appendChild(preferences);
     document.addEventListener('keydown', onKeydown, true);
+    closeBtn.focus();
+  }
 
-    requestAnimationFrame(function () {
-      overlay.classList.add('is-visible');
-      acceptAll.focus();
+  function openBanner() {
+    if (banner) return;
+    lastFocused = document.activeElement;
+    banner = el('div', 'cc-overlay');
+    var dialog = el('div', 'cc-dialog');
+    dialog.setAttribute('role', 'region');
+    dialog.setAttribute('aria-labelledby', 'ccBannerTitle');
+    var copy = el('div', 'cc-banner__copy');
+    var title = el('h2', 'cc-banner__title', 'We use cookies');
+    title.id = 'ccBannerTitle';
+    copy.appendChild(title);
+    var intro = el('p', 'cc-banner__intro',
+      'We use cookies to make the site work as expected and remember your preferences.');
+    if (PRIVACY_URL) {
+      intro.appendChild(document.createTextNode(' '));
+      var policy = el('a', 'cc-link', 'Privacy Policy');
+      policy.href = PRIVACY_URL;
+      policy.target = '_blank';
+      policy.rel = 'noopener';
+      intro.appendChild(policy);
+    }
+    copy.appendChild(intro);
+    var actions = el('div', 'cc-banner__actions');
+    var manage = el('button', 'cc-btn cc-btn--secondary', 'Manage Preferences');
+    manage.type = 'button';
+    manage.setAttribute('data-action', 'manage');
+    manage.addEventListener('click', openPreferences);
+    var decline = el('button', 'cc-btn cc-btn--secondary', 'Decline Non-Essential Cookies');
+    decline.type = 'button';
+    decline.addEventListener('click', function () { saveConsent({}); closeBanner(); });
+    var acceptAll = el('button', 'cc-btn', 'Accept All');
+    acceptAll.type = 'button';
+    acceptAll.addEventListener('click', function () {
+      var all = {};
+      CATEGORIES.forEach(function (c) { all[c.id] = true; });
+      saveConsent(all);
+      closeBanner();
     });
+    actions.appendChild(manage);
+    actions.appendChild(decline);
+    actions.appendChild(acceptAll);
+    dialog.appendChild(copy);
+    dialog.appendChild(actions);
+    banner.appendChild(dialog);
+    document.body.appendChild(banner);
+    document.addEventListener('keydown', onKeydown, true);
   }
 
   /* ------------------------------------------------------------------ public API */
@@ -290,20 +316,20 @@
       var data = getConsent();
       return !!(data && data[categoryId]);
     },
-    open: openModal
+    open: openBanner
   };
 
   function init() {
-    // Any "Cookie settings" link/button on the page can reopen the modal.
+    // Any "Cookie settings" link/button on the page can reopen the banner.
     document.addEventListener('click', function (e) {
       var trigger = e.target.closest ? e.target.closest('[data-cookie-settings]') : null;
       if (trigger) {
         e.preventDefault();
-        openModal();
+        openBanner();
       }
     });
 
-    if (getConsent() === null) openModal();
+    if (getConsent() === null) openBanner();
   }
 
   if (document.readyState === 'loading') {

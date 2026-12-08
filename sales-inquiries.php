@@ -14,7 +14,19 @@ $action = $_GET['action'] ?? '';
 /** The inquiry, only if it is assigned to the logged-in staff. */
 function myLead(AppDatabase $db, array $staff, string $ref): array {
     global $LEAD_PK;
-    $id = leadIdFromRef($ref);
+    $ref = trim($ref);
+    $id = 0;
+    if ($ref !== '') {
+        // Public inquiry references are not necessarily numeric (for example EK-2026-XXXXX).
+        $lookup = $db->prepare('SELECT `' . $LEAD_PK . '` FROM leads WHERE inquiry_ref = ? OR inquiry_reference = ? LIMIT 1');
+        $lookup->execute([$ref, $ref]);
+        $id = (int)$lookup->fetchColumn();
+
+        // Retain support for older callers that send INQ-0007 or a plain internal ID.
+        if (!$id && preg_match('/^INQ-(\d+)$/i', $ref, $legacy)) $id = (int)$legacy[1];
+        elseif (!$id && ctype_digit($ref)) $id = (int)$ref;
+    }
+    if (!$id) fail('This inquiry is not assigned to you.', 403);
     $st = $db->prepare("SELECT * FROM leads WHERE `$LEAD_PK` = ? AND assigned_staff_id = ?");
     $st->execute([$id, $staff['id']]);
     $lead = $st->fetch();
@@ -131,6 +143,14 @@ if ($action === 'list') {
     foreach ($rows as &$r) {
         $q = $quotes[(int)$r['lead_id']] ?? null;
         $r = quoteAttach($r, $q);
+        $r['revision_request'] = pendingRevisionForInquiry($db, (int)$r['lead_id']);
+        if ($r['revision_request']) {
+            $revisionArrangement = (string)($r['revision_request']['service_arrangement'] ?? $r['arrangement'] ?? '');
+            $revisionFee = serviceFeeFor($revisionArrangement, $r['revision_request']['expected_guests'] ?? 0);
+            $r['service_fee_default'] = $revisionFee['fee'];
+            $r['service_fee_note'] = $revisionFee['note'];
+            $r['service_fee_bracket'] = $revisionFee['bracket'] ?? '';
+        }
         $book = $db->prepare('SELECT 1 FROM bookings WHERE inquiry_id = ? LIMIT 1');
         $book->execute([(int)$r['lead_id']]);
         $hasBooking = (bool)$book->fetchColumn();
@@ -146,12 +166,17 @@ if ($action === 'quotation_save') {
     $lead = myLead($db, $staff, (string)($_POST['inquiry_ref'] ?? ''));
     $iid = (int)$lead[$LEAD_PK];
     if (in_array($lead['stage'], ['Declined', 'Cancelled', 'Completed'], true)) fail('This inquiry is closed and can no longer be changed.');
+    $mode = ($_POST['mode'] ?? 'save') === 'revise' ? 'revise' : 'save';
+    $pendingRevision = pendingRevisionForInquiry($db, $iid);
+    if ($mode === 'revise' && !$pendingRevision) fail('The customer change request is no longer pending. Refresh this inquiry and try again.', 409);
+    $quoteArrangement = $pendingRevision ? arrangementCanonical((string)($pendingRevision['service_arrangement'] ?? $lead['arrangement'])) : (string)$lead['arrangement'];
+    $quoteEventDate = $pendingRevision ? (string)($pendingRevision['event_date'] ?? $lead['event_date']) : (string)$lead['event_date'];
 
     [$items, $subtotal] = quotationMenuLines($db, $_POST['items'] ?? '');
 
     $money = fn($v) => round(max(0, (float)str_replace(',', '', (string)$v)), 2);
     // additional fee: none for Customer Pickup; editable for Delivery (e.g. 450, depends on the address) and Buffet with Setup
-    $extra = arrangementIsPickup($lead['arrangement'] ?? '') ? 0.0 : $money($_POST['extra_charge'] ?? 0);
+    $extra = arrangementIsPickup($quoteArrangement) ? 0.0 : $money($_POST['extra_charge'] ?? 0);
     if ($extra > 100000000) fail('The additional fee is too large.');
     $discount = $money($_POST['discount'] ?? 0);
     if ($discount > $subtotal + $extra) fail('The discount cannot be more than the order total.');
@@ -164,10 +189,9 @@ if ($action === 'quotation_save') {
     $d = DateTime::createFromFormat('Y-m-d', $validUntil);
     if (!$d || $d->format('Y-m-d') !== $validUntil) fail('Choose a valid "valid until" date.');
     if ($validUntil < date('Y-m-d')) fail('The valid-until date cannot be in the past.');
-    $validTime = quoteDeadlineCheck($validUntil, $_POST['valid_until_time'] ?? '', 'quotation deadline', (string)($lead['event_date'] ?? ''));   // 8 AM - 11 PM; same day: time required, at least 1 hour from now, on the hour or half hour
+    $validTime = quoteDeadlineCheck($validUntil, $_POST['valid_until_time'] ?? '', 'quotation deadline', $quoteEventDate);   // 8 AM - 11 PM; same day: time required, at least 1 hour from now, on the hour or half hour
     $notes = trim((string)($_POST['notes'] ?? ''));
     if (mb_strlen($notes) > 2000) fail('The note is too long (max 2000 characters).');
-    $mode = ($_POST['mode'] ?? 'save') === 'revise' ? 'revise' : 'save';
     $deposit = round($total * $rate / 100, 2);
     $itemsJson = json_encode(array_map(static function($item) { unset($item['tier_id']); return $item; }, $items), JSON_UNESCAPED_UNICODE);
 
@@ -185,7 +209,8 @@ if ($action === 'quotation_save') {
         $latestLock->execute([$iid]);
         $latest = $latestLock->fetch() ?: null;
         if ($mode === 'revise') {
-            if (!$latest || !in_array((string)$latest['status'], ['Declined', 'Negotiation'], true) || $lockedStage !== 'Negotiation') {
+            $pendingRevision = pendingRevisionForInquiry($db, $iid);
+            if (!$pendingRevision || !$latest || !in_array((string)$latest['status'], ['Declined', 'Negotiation'], true) || $lockedStage !== 'Negotiation') {
                 $db->rollBack();
                 fail('A revised quotation can only be prepared after the customer requests changes.');
             }
@@ -236,6 +261,63 @@ if ($action === 'quotation_send') {
         if ((float)$q['total'] <= 0) { $db->rollBack(); fail('The total must be greater than zero.'); }
         if (!$q['valid_until'] || deadlineExpired($q['valid_until'], $q['valid_until_time'] ?? null)) { $db->rollBack(); fail('The valid-until date and time have passed. Edit the draft and choose a new one.'); }
 
+        $pendingRevision = pendingRevisionForInquiry($db, $iid);
+        $revisionItems = [];
+        if ($pendingRevision) {
+            if ((int)($pendingRevision['quotation_id'] ?? 0) < 1 || (int)($pendingRevision['quotation_version'] ?? 0) < 1) {
+                $db->rollBack();
+                fail('The pending change request is missing its quotation link. Review the inquiry before sending a quotation.');
+            }
+            $revisionItems = $pendingRevision['items'] ?? [];
+            if (!is_array($revisionItems) || !$revisionItems) { $db->rollBack(); fail('The saved customer change request has no menu items. Review the inquiry before sending a quotation.'); }
+            $arrangement = arrangementCanonical((string)($pendingRevision['service_arrangement'] ?? $lead['arrangement']));
+            $details = $pendingRevision['arrangement_details'] ?? null;
+            $detailsJson = is_array($details) ? json_encode($details, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) : null;
+            $menuIds = [];
+            $dishLabels = [];
+            $itemInsert = $db->prepare('INSERT INTO inquiry_items (lead_id, menu_item_id, tier_id, item_name_snapshot, tier_name_snapshot, quantity, estimated_unit_price) VALUES (?,?,?,?,?,?,?)');
+            $db->prepare('DELETE FROM inquiry_items WHERE lead_id = ?')->execute([$iid]);
+            foreach ($revisionItems as $item) {
+                $menuId = (int)($item['menu_item_id'] ?? 0);
+                $itemName = trim((string)($item['item_name'] ?? ''));
+                $quantity = (int)($item['quantity'] ?? 0);
+                $price = (float)($item['estimated_unit_price'] ?? -1);
+                if ($menuId < 1 || $itemName === '' || $quantity < 1 || $quantity > 20 || $price < 0) {
+                    $db->rollBack();
+                    fail('The saved customer change request contains an invalid menu item. Review the inquiry before sending a quotation.');
+                }
+                $tier = trim((string)($item['tier_name'] ?? ''));
+                $tierId = isset($item['tier_id']) ? (int)$item['tier_id'] : null;
+                $itemInsert->execute([$iid, $menuId, $tierId, mb_substr($itemName, 0, 150), $tier !== '' ? mb_substr($tier, 0, 100) : null, $quantity, $price]);
+                $menuIds[] = $menuId;
+                $dishLabels[] = $itemName . ($tier !== '' ? ' - ' . $tier : ($quantity > 1 ? ' - ' : ''))
+                    . ' (' . '₱' . number_format($price, 2) . ')' . ($quantity > 1 ? ' x' . $quantity : '');
+            }
+            $eventName = trim((string)($pendingRevision['event_name'] ?? ''));
+            $eventDate = trim((string)($pendingRevision['event_date'] ?? ''));
+            $eventTime = trim((string)($pendingRevision['event_time'] ?? ''));
+            $location = trim((string)($pendingRevision['event_location'] ?? ''));
+            $guests = isset($pendingRevision['expected_guests']) && $pendingRevision['expected_guests'] !== '' ? (int)$pendingRevision['expected_guests'] : null;
+            $package = (string)($pendingRevision['package'] ?? '');
+            $notes = (string)($pendingRevision['notes'] ?? '');
+            $db->prepare("UPDATE leads SET event_name=?, event_date=?, event_time=?, event_location=?, delivery_details=?, arrangement=?, expected_guests=?, package=?, dishes=?, menu_item_ids=?, notes=? WHERE `$LEAD_PK`=?")
+               ->execute([$eventName, $eventDate, $eventTime !== '' ? $eventTime : null, $location, $detailsJson, $arrangement, $guests, $package,
+                   json_encode($dishLabels, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), json_encode($menuIds), $notes, $iid]);
+            $lead = array_merge($lead, [
+                'event_name' => $eventName, 'event_date' => $eventDate, 'event_time' => $eventTime,
+                'event_location' => $location, 'arrangement' => $arrangement, 'expected_guests' => $guests,
+            ]);
+            $fulfilledRevisionId = (int)($pendingRevision['quotation_id'] ?? 0);
+            $fulfilledRevisionVersion = (int)($pendingRevision['quotation_version'] ?? 0);
+            if ($fulfilledRevisionId > 0 && $fulfilledRevisionVersion > 0) {
+                $pendingRevision['status'] = 'Quotation sent';
+                $pendingRevision['fulfilled_by_version'] = (int)$q['version'];
+                $pendingRevision['fulfilled_at'] = now();
+                $db->prepare('UPDATE quotation_versions SET revision_reason = ? WHERE quotation_id = ? AND version_number = ?')
+                   ->execute([json_encode($pendingRevision, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), $fulfilledRevisionId, $fulfilledRevisionVersion]);
+            }
+        }
+
         $oldVersions = $db->prepare("SELECT quotation_id FROM quotations WHERE inquiry_id = ? AND quotation_id <> ? AND status IN ('Sent','Declined') FOR UPDATE");
         $oldVersions->execute([$iid, $q['quotation_id']]);
         $oldVersionIds = array_map('intval', $oldVersions->fetchAll(AppDatabase::FETCH_COLUMN));
@@ -249,14 +331,14 @@ if ($action === 'quotation_send') {
         $cv = $db->prepare("SELECT id FROM `$DB_CRM`.cib_conversations WHERE inquiry_id = ? LIMIT 1");
         $cv->execute([$iid]);
         if ($conv = $cv->fetch()) {
-            $evn = trim((string)($lead['event_name'] ?? '')) !== '' ? $lead['event_name'] : 'your event';
+            $evn = arrangementInquiryTitle($lead['arrangement'] ?? '', $lead['event_name'] ?? '');
             $qCode = quoteRef($iid) . ' (v' . (int)$q['version'] . ')';
             $text = 'Hello! Your quotation for **' . $evn . '** (' . $qCode . ') is ready.'
                 . ' Total: ' . quotePeso($q['total'])
                 . '. Deposit to reserve your date: ' . quotePeso($q['deposit_amount']) . ' (' . (int)($q['deposit_rate'] ?? round(QUOTE_DEPOSIT_RATE * 100)) . '%).'
                 . ' Valid until ' . deadlineLabel($q['valid_until'], $q['valid_until_time'] ?? null) . '.'
                 . ' Please open **My Inquiries > Quotation**, or tap **View Quotation** below, to accept, decline, or request changes.'
-                . ' Note: once your deposit is paid, your booking is confirmed and the event date is reserved for you.';
+                . ' Note: once your deposit is paid, your booking is confirmed and the requested service date is reserved for you.';
             $db->prepare("INSERT INTO `$DB_CRM`.cib_messages (conversation_id, sender_type, sender_name, message, attachments, quotation_id, created_at) VALUES (?,?,?,?,NULL,?,?)")
                ->execute([$conv['id'], 'staff', $staff['name'], $text, $q['quotation_id'], now()]);
             $db->prepare("UPDATE `$DB_CRM`.cib_conversations SET updated_at = ?, sales_read_at = ? WHERE id = ?")->execute([now(), now(), $conv['id']]);
@@ -267,7 +349,7 @@ if ($action === 'quotation_send') {
         throw $e;
     }
     // Bell: the customer (+ Admin / Manager) is told the quotation is ready.
-    $nfEvent = trim((string)($lead['event_name'] ?? '')) !== '' ? $lead['event_name'] : 'your event';
+    $nfEvent = arrangementInquiryTitle($lead['arrangement'] ?? '', $lead['event_name'] ?? '');
     $nfRef = !empty($lead['inquiry_ref']) ? $lead['inquiry_ref'] : 'INQ-' . str_pad((string)$iid, 4, '0', STR_PAD_LEFT);
     notifySend($db, [
         'type' => 'deal', 'kind' => 'inquiry', 'ref' => $nfRef,
@@ -296,8 +378,8 @@ if ($action === 'quotation_send') {
         'Inquiry reference' => $nfRef,
         'Quotation reference' => quoteRef($iid),
         'Quotation version' => 'v' . (int) $q['version'],
-        'Event name' => $nfEvent,
-        'Event date' => !empty($lead['event_date']) ? date('F j, Y', strtotime((string) $lead['event_date'])) : '',
+        'Inquiry title' => $nfEvent,
+        ucfirst(arrangementDateLabel($lead['arrangement'] ?? '')) => !empty($lead['event_date']) ? date('F j, Y', strtotime((string) $lead['event_date'])) : '',
         'Service arrangement' => arrangementDisplay((string) ($lead['arrangement'] ?? '')),
         'Quotation validity' => !empty($q['valid_until']) ? deadlineLabel((string) $q['valid_until'], $q['valid_until_time'] ?? null) : '',
         'Total quotation amount' => 'PHP ' . number_format((float) $q['total'], 2),
@@ -326,7 +408,31 @@ if ($action === 'quotation_send') {
         (int) $q['quotation_id']
     );
     $quote = quotesByInquiry($db, [$iid], false, (string)($lead['customer_name'] ?? ''))[$iid];
-    out(['success' => true, 'message' => 'Quotation sent to the customer.', 'quotation' => $quote, 'stage' => 'Quotation Sent']);
+    $inquiryUpdate = null;
+    if ($pendingRevision) {
+        $fee = serviceFeeFor((string)($lead['arrangement'] ?? ''), $lead['expected_guests'] ?? 0);
+        $inquiryUpdate = [
+            'event_name' => (string)($lead['event_name'] ?? ''),
+            'event_date' => (string)($lead['event_date'] ?? ''),
+            'event_time' => (string)($lead['event_time'] ?? ''),
+            'event_time_display' => eventTimeDisplay($lead['event_time'] ?? ''),
+            'event_time_label' => eventTimeLabel((string)($lead['arrangement'] ?? '')),
+            'event_location' => (string)($lead['event_location'] ?? ''),
+            'arrangement' => arrangementDisplay((string)($lead['arrangement'] ?? '')),
+            'arrangement_details' => $pendingRevision['arrangement_details'] ?? null,
+            'delivery_details' => arrangementIsDelivery($lead['arrangement'] ?? '') ? ($pendingRevision['arrangement_details'] ?? null) : null,
+            'expected_guests' => $lead['expected_guests'] ?? '',
+            'customer_notes' => (string)($lead['notes'] ?? ''),
+            'menu_items' => array_map(static function ($item) {
+                return ['name' => (string)($item['item_name'] ?? ''), 'category' => (string)($item['category'] ?? ''),
+                    'tier' => (string)($item['tier_name'] ?? ''), 'qty_n' => (int)($item['quantity'] ?? 1),
+                    'price' => (float)($item['estimated_unit_price'] ?? 0), 'pax' => ''];
+            }, $revisionItems),
+            'revision_request' => null,
+            'service_fee_default' => $fee['fee'], 'service_fee_note' => $fee['note'], 'service_fee_bracket' => $fee['bracket'] ?? '',
+        ];
+    }
+    out(['success' => true, 'message' => 'Quotation sent to the customer.', 'quotation' => $quote, 'stage' => 'Quotation Sent', 'inquiry_update' => $inquiryUpdate]);
 }
 
 fail('Unknown action.', 400);

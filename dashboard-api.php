@@ -66,7 +66,7 @@ function dash_service_label($arrangement): string
     if (preg_match('/deliver/i', $a))          return 'Food Delivery';
     return 'Buffet with Setup';
 }
-/** Bookings per service (cancelled ones are not counted). Uses the inquiry's arrangement when the booking has none. */
+/** Cumulative bookings per service (cancelled ones are not counted). Uses the inquiry's arrangement when the booking has none. */
 function dash_booking_services(): array
 {
     $out = ['Customer Pickup' => 0, 'Food Delivery' => 0, 'Buffet with Setup' => 0];
@@ -88,40 +88,47 @@ function dash_today(): string { return "'" . date('Y-m-d') . "'"; }
 const REF_LEAD    = "COALESCE(NULLIF(l.inquiry_ref,''), CONCAT('INQ-', LPAD(l.lead_id, 4, '0')))";
 const REF_BOOKING = "COALESCE(NULLIF(b.booking_ref,''), CONCAT('BK-', LPAD(b.booking_id, 4, '0')))";
 const BOOKING_LIVE = "b.booking_status NOT IN ('Completed','Cancelled')";
-// General active status is In Progress: terminal statuses and booking-confirmed inquiries leave the pipeline.
-const LEAD_ACTIVE = "l.stage NOT IN ('Declined','Cancelled') AND NOT EXISTS (SELECT 1 FROM bookings b WHERE b.inquiry_id = l.lead_id)";
+// Inquiry pipeline state is independent of the booking lifecycle. A completed inquiry is no longer active;
+// an active booking can confirm an otherwise open inquiry, while a cancelled/completed booking cannot.
+const LEAD_ACTIVE = "l.stage NOT IN ('Declined','Cancelled','Completed','Confirmed') AND NOT EXISTS (SELECT 1 FROM bookings b WHERE b.inquiry_id = l.lead_id AND b.booking_status NOT IN ('Completed','Cancelled'))";
 
 function dash_stage_counts(?int $staffId = null): array
 {
     // One row per lead. New Inquiry is an internal submission/assignment stage and maps to general In Progress.
     $sql = "SELECT CASE
                     WHEN l.stage = 'Cancelled' THEN 'Cancelled'
-                    WHEN l.stage = 'Declined' THEN 'Declined'
-                    WHEN EXISTS (SELECT 1 FROM bookings b WHERE b.inquiry_id = l.lead_id) THEN 'Confirmed'
+                    WHEN l.stage = 'Declined' THEN 'Cancelled'   -- legacy terminal inquiry status
+                    WHEN l.stage IN ('Completed','Confirmed') THEN 'Confirmed'
+                    WHEN EXISTS (SELECT 1 FROM bookings b WHERE b.inquiry_id = l.lead_id AND b.booking_status NOT IN ('Completed','Cancelled')) THEN 'Confirmed'
                     ELSE 'In Progress'
                 END AS label, COUNT(*) AS n
             FROM leads l" . ($staffId ? " WHERE l.assigned_staff_id = ?" : "") . " GROUP BY label";
-    return dash_counts($sql, $staffId ? [$staffId] : [], ['In Progress', 'Confirmed', 'Declined', 'Cancelled']);
+    return dash_counts($sql, $staffId ? [$staffId] : [], ['In Progress', 'Confirmed', 'Cancelled']);
 }
 function dash_upcoming_bookings(int $limit, ?int $staffId = null): array
 {
     return dash_rows(
         "SELECT " . REF_BOOKING . " AS booking_ref, b.event_title AS event_name, b.event_date, b.arrangement,
                 b.expected_guests AS pax, b.customer_name, b.assigned_staff, b.booking_status AS status
-         FROM bookings b WHERE b.event_date >= " . dash_today() . " AND " . BOOKING_LIVE
+         FROM bookings b WHERE b.event_date IS NOT NULL AND b.event_date >= " . dash_today() . " AND " . BOOKING_LIVE
         . ($staffId ? " AND b.assigned_staff_id = ?" : "")
         . " ORDER BY b.event_date ASC, b.booking_id ASC LIMIT " . (int)$limit, $staffId ? [$staffId] : []);
 }
 function dash_upcoming_count(?int $staffId = null): int
 {
-    return dash_val("SELECT COUNT(*) FROM bookings b WHERE b.event_date >= " . dash_today() . " AND " . BOOKING_LIVE
+    return dash_val("SELECT COUNT(*) FROM bookings b WHERE b.event_date IS NOT NULL AND b.event_date >= " . dash_today() . " AND " . BOOKING_LIVE
         . ($staffId ? " AND b.assigned_staff_id = ?" : ""), $staffId ? [$staffId] : []);
 }
 /** Quotations sent and still waiting for the customer's answer. */
 function dash_pending_quotes(?int $staffId = null): int
 {
-    return dash_val("SELECT COUNT(*) FROM quotations q JOIN leads l ON l.lead_id = q.inquiry_id WHERE q.status = 'Sent'"
-        . ($staffId ? " AND l.assigned_staff_id = ?" : ""), $staffId ? [$staffId] : []);
+    $now = date('Y-m-d H:i:s');
+    return dash_val("SELECT COUNT(*) FROM quotations q
+                     JOIN leads l ON l.lead_id = q.inquiry_id
+                     JOIN quotation_versions qv ON qv.quotation_id = q.quotation_id AND qv.version_number = q.version AND qv.is_current = 1
+                     WHERE q.status = 'Sent'
+                       AND (qv.valid_until IS NULL OR TIMESTAMP(qv.valid_until, COALESCE(qv.valid_until_time, '23:59:59')) >= ?)"
+        . ($staffId ? " AND l.assigned_staff_id = ?" : ""), $staffId ? [$now, $staffId] : [$now]);
 }
 /**
  * Recent activity, built from what really happened in your tables (inquiries, quotations, bookings, payments,
@@ -132,26 +139,26 @@ function dash_pending_quotes(?int $staffId = null): int
 function dash_activity(int $limit, ?int $staffId = null, bool $withTickets = false, bool $withMessages = false): array
 {
     $pieces = [
-        'inquiries' => ["SELECT CONCAT('New catering inquiry submitted for ', l.event_name) AS text, " . REF_LEAD . " AS ref,
+        'inquiries' => ["SELECT CONCAT('New inquiry submitted: ', CASE WHEN LOWER(COALESCE(l.arrangement,'')) LIKE '%pick%' THEN 'Pickup Inquiry' WHEN LOWER(COALESCE(l.arrangement,'')) LIKE '%deliver%' THEN 'Delivery Inquiry' WHEN NULLIF(TRIM(COALESCE(l.event_name,'')), '') IS NOT NULL THEN l.event_name ELSE 'Catering Inquiry' END) AS text, " . REF_LEAD . " AS ref,
                                 COALESCE(NULLIF(l.customer_name,''), 'Customer') AS source_name, 'Customer' AS source_role, l.created_at AS `at`
                          FROM leads l WHERE l.created_at IS NOT NULL", 'l.assigned_staff_id'],
-        'quotes_sent' => ["SELECT CONCAT('Quotation (V', q.version, ') sent to customer for ', COALESCE(l.event_name, 'the event')) AS text,
+        'quotes_sent' => ["SELECT CONCAT('Quotation (V', q.version, ') sent to customer for ', CASE WHEN LOWER(COALESCE(l.arrangement,'')) LIKE '%pick%' THEN 'Pickup Inquiry' WHEN LOWER(COALESCE(l.arrangement,'')) LIKE '%deliver%' THEN 'Delivery Inquiry' WHEN NULLIF(TRIM(COALESCE(l.event_name,'')), '') IS NOT NULL THEN l.event_name ELSE 'Catering Inquiry' END) AS text,
                                   CONCAT('QT-', LPAD(q.inquiry_id, 4, '0'), '-v', q.version) AS ref,
                                   COALESCE(NULLIF(q.prepared_by,''), 'Sales Staff') AS source_name, 'Sales Staff' AS source_role, q.sent_at AS `at`
                            FROM quotations q LEFT JOIN leads l ON l.lead_id = q.inquiry_id WHERE q.sent_at IS NOT NULL", 'l.assigned_staff_id'],
-        'quotes_accepted' => ["SELECT CONCAT('Customer accepted quotation for ', COALESCE(l.event_name, 'the event')) AS text,
+        'quotes_accepted' => ["SELECT CONCAT('Customer accepted quotation for ', CASE WHEN LOWER(COALESCE(l.arrangement,'')) LIKE '%pick%' THEN 'Pickup Inquiry' WHEN LOWER(COALESCE(l.arrangement,'')) LIKE '%deliver%' THEN 'Delivery Inquiry' WHEN NULLIF(TRIM(COALESCE(l.event_name,'')), '') IS NOT NULL THEN l.event_name ELSE 'Catering Inquiry' END) AS text,
                                       CONCAT('QT-', LPAD(q.inquiry_id, 4, '0'), '-v', q.version) AS ref,
                                       COALESCE(NULLIF(l.customer_name,''), 'Customer') AS source_name, 'Customer' AS source_role, q.responded_at AS `at`
                                FROM quotations q LEFT JOIN leads l ON l.lead_id = q.inquiry_id WHERE q.status = 'Accepted' AND q.responded_at IS NOT NULL", 'l.assigned_staff_id'],
-        'bookings' => ["SELECT CONCAT('Booking confirmed for ', b.event_title) AS text, " . REF_BOOKING . " AS ref,
+        'bookings' => ["SELECT CONCAT('Booking confirmed for ', CASE WHEN LOWER(COALESCE(b.arrangement,'')) LIKE '%pick%' THEN 'pickup order' WHEN LOWER(COALESCE(b.arrangement,'')) LIKE '%deliver%' THEN 'delivery order' WHEN NULLIF(TRIM(COALESCE(b.event_title,'')), '') IS NOT NULL THEN CONCAT('catering service for ', b.event_title) ELSE 'catering service' END) AS text, " . REF_BOOKING . " AS ref,
                                'System' AS source_name, 'Automated' AS source_role, b.created_at AS `at`
                         FROM bookings b WHERE b.created_at IS NOT NULL", 'b.assigned_staff_id'],
-        'payments' => ["SELECT CONCAT('Payment received for ', b.event_title) AS text, " . REF_BOOKING . " AS ref,
+        'payments' => ["SELECT CONCAT('Payment received for ', CASE WHEN LOWER(COALESCE(b.arrangement,'')) LIKE '%pick%' THEN 'pickup order' WHEN LOWER(COALESCE(b.arrangement,'')) LIKE '%deliver%' THEN 'delivery order' WHEN NULLIF(TRIM(COALESCE(b.event_title,'')), '') IS NOT NULL THEN CONCAT('catering service for ', b.event_title) ELSE 'catering service' END) AS text, " . REF_BOOKING . " AS ref,
                                'Payment Gateway' AS source_name, 'Automated' AS source_role, pr.paid_at AS `at`
                         FROM payment_requests pr JOIN bookings b ON b.booking_id = pr.booking_id WHERE pr.status = 'Paid' AND pr.paid_at IS NOT NULL", 'b.assigned_staff_id'],
     ];
     if ($withMessages) {
-        $pieces['messages'] = ["SELECT CONCAT('Customer sent a message regarding ', l.event_name) AS text, " . REF_LEAD . " AS ref,
+        $pieces['messages'] = ["SELECT CONCAT('Customer sent a message regarding ', CASE WHEN LOWER(COALESCE(l.arrangement,'')) LIKE '%pick%' THEN 'Pickup Inquiry' WHEN LOWER(COALESCE(l.arrangement,'')) LIKE '%deliver%' THEN 'Delivery Inquiry' WHEN NULLIF(TRIM(COALESCE(l.event_name,'')), '') IS NOT NULL THEN l.event_name ELSE 'Catering Inquiry' END) AS text, " . REF_LEAD . " AS ref,
                                        COALESCE(NULLIF(l.customer_name,''), 'Customer') AS source_name, 'Customer' AS source_role, m.created_at AS `at`
                                 FROM cib_messages m JOIN cib_conversations c ON c.id = m.conversation_id JOIN leads l ON l.lead_id = c.inquiry_id
                                 WHERE m.sender_type = 'customer'", 'l.assigned_staff_id'];
@@ -213,7 +220,7 @@ function build_manager(): array
     ];
 
     $attention = dash_safe('attention', function () {
-        $today = dash_today();
+    $today = dash_today();
         $conflicts = dash_val("SELECT COUNT(*) FROM (SELECT b.event_date FROM bookings b WHERE b.event_date >= $today AND " . BOOKING_LIVE
             . " AND b.assigned_staff_id IS NOT NULL GROUP BY b.event_date, b.assigned_staff_id HAVING COUNT(*) > 1) x");
         return [
@@ -222,9 +229,9 @@ function build_manager(): array
             ['label' => 'Scheduling Conflicts', 'hint' => 'Bookings where one staff member has two events on the same date',
              'count' => $conflicts, 'page' => 'manager-admin-bookings.html'],
             ['label' => 'Overdue Payment Requests', 'hint' => 'Full-payment requests past their due date and still unpaid',
-             'count' => dash_val("SELECT COUNT(*) FROM payment_requests WHERE status = 'Pending' AND due_date < $today"), 'page' => 'manager-admin-bookings.html'],
+             'count' => dash_val("SELECT COUNT(*) FROM payment_requests WHERE status = 'Pending' AND due_date IS NOT NULL AND TIMESTAMP(due_date, COALESCE(due_time, '23:59:59')) < ?", [date('Y-m-d H:i:s')]), 'page' => 'manager-admin-bookings.html'],
             ['label' => 'Expired Quotations', 'hint' => 'Sent quotations past their validity date with no customer response',
-             'count' => dash_val("SELECT COUNT(*) FROM quotations WHERE status = 'Sent' AND valid_until IS NOT NULL AND valid_until < $today"), 'page' => 'manager-admin-inquiries.html'],
+             'count' => dash_val("SELECT COUNT(*) FROM quotations q JOIN quotation_versions qv ON qv.quotation_id = q.quotation_id AND qv.version_number = q.version AND qv.is_current = 1 WHERE q.status = 'Sent' AND qv.valid_until IS NOT NULL AND TIMESTAMP(qv.valid_until, COALESCE(qv.valid_until_time, '23:59:59')) < ?", [date('Y-m-d H:i:s')]), 'page' => 'manager-admin-inquiries.html'],
         ];
     }, []);
 
@@ -234,7 +241,7 @@ function build_manager(): array
         'sales_workload' => dash_safe('workload', fn() => dash_rows(
             "SELECT u.user_id AS staff_id, u.full_name AS name,
                     (SELECT COUNT(*) FROM leads l WHERE l.assigned_staff_id = u.user_id AND " . LEAD_ACTIVE . ") AS active_inquiries,
-                    (SELECT COUNT(*) FROM bookings b WHERE b.assigned_staff_id = u.user_id AND b.event_date >= " . dash_today() . " AND " . BOOKING_LIVE . ") AS upcoming_bookings
+                    (SELECT COUNT(*) FROM bookings b WHERE b.assigned_staff_id = u.user_id AND b.event_date IS NOT NULL AND b.event_date >= " . dash_today() . " AND " . BOOKING_LIVE . ") AS upcoming_bookings
              FROM users u JOIN roles r ON r.role_id = u.role_id
              WHERE r.role_name LIKE '%Sales%' AND u.account_status = 'Active' ORDER BY u.full_name"), []),
         'attention'         => $attention,
@@ -258,7 +265,7 @@ function build_sales(int $uid): array
 
     $attention = dash_safe('attention', function () use ($uid) {
         $unread = dash_rows(
-            "SELECT " . REF_LEAD . " AS inquiry_ref, l.event_name, l.customer_name,
+            "SELECT " . REF_LEAD . " AS inquiry_ref, l.event_name, l.arrangement, l.customer_name,
                     (SELECT m.message FROM cib_messages m WHERE m.conversation_id = c.id AND m.sender_type = 'customer' ORDER BY m.id DESC LIMIT 1) AS message,
                     (SELECT m.created_at FROM cib_messages m WHERE m.conversation_id = c.id AND m.sender_type = 'customer' ORDER BY m.id DESC LIMIT 1) AS `at`,
                     'unread' AS kind
@@ -267,7 +274,7 @@ function build_sales(int $uid): array
                    AND m.created_at > COALESCE(c.sales_read_at, '1970-01-01'))
              ORDER BY `at` DESC LIMIT 5", [$uid]);
         $fresh = dash_rows(
-            "SELECT " . REF_LEAD . " AS inquiry_ref, l.event_name, l.customer_name, NULL AS message,
+            "SELECT " . REF_LEAD . " AS inquiry_ref, l.event_name, l.arrangement, l.customer_name, NULL AS message,
                     COALESCE(l.claimed_at, l.created_at) AS `at`, 'new' AS kind
              FROM leads l WHERE l.assigned_staff_id = ? AND l.stage = 'New Inquiry' ORDER BY `at` DESC LIMIT 5", [$uid]);
         return array_slice(array_merge($fresh, $unread), 0, 5);
@@ -296,7 +303,12 @@ function build_cs(): array
         'open_tickets'        => dash_safe('open', fn() => dash_val("SELECT COUNT(*) FROM cib_tickets t WHERE t.status IN $open"), 0),
         'requiring_action'    => dash_safe('action', fn() => dash_val("SELECT COUNT(*) FROM cib_tickets t WHERE t.status IN $open AND $lastSender = 'customer'"), 0),
         'unread_messages'     => dash_safe('unread', fn() => dash_val("SELECT COALESCE(SUM($unreadN), 0) FROM cib_tickets t WHERE t.status IN $open"), 0),
-        'resolved_this_month' => dash_safe('resolved', fn() => dash_val("SELECT COUNT(*) FROM cib_tickets t WHERE t.status = 'Resolved' AND t.updated_at >= " . "'" . date('Y-m-01') . "'"), 0),
+        'resolved_this_month' => dash_safe('resolved', fn() => dash_val(
+            "SELECT COUNT(DISTINCT ta.ticket_id) FROM cib_ticket_activity ta
+             JOIN cib_tickets t ON t.id = ta.ticket_id
+             WHERE ta.action IN ('Ticket resolved', 'Ticket status changed to Resolved', 'Ticket marked as resolved by customer')
+               AND ta.created_at >= ? AND ta.created_at < ?",
+            [date('Y-m-01 00:00:00'), date('Y-m-01 00:00:00', strtotime('first day of next month'))]), 0),
     ];
 
     $base = "SELECT t.id AS ticket_id, COALESCE(NULLIF(t.ticket_number,''), CONCAT('TCK-', LPAD(t.id, 4, '0'))) AS ticket_number,

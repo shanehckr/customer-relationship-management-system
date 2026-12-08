@@ -10,14 +10,16 @@ if (!function_exists('quoteDeadlineCheck')) require_once __DIR__ . '/quotations-
 require_once __DIR__ . '/notifications-helper.php';   // bell notifications (see notifications-api.php)
 require_once __DIR__ . '/booking-feedback.php';       // the customer's rating / comments / photos for each booking
 require_once __DIR__ . '/includes/Mail/EmailNotificationService.php';
-try { completeFinishedBookings($db, $DB_CRM ?? ''); }   // Confirmed + past date + fully paid -> Completed, and the "please rate us" message
-catch (Throwable $e) { error_log('sales-bookings-api: completeFinishedBookings failed: ' . $e->getMessage()); }
 
 $uid = (int)sessionFirst(['user_id', 'id']);
 if (!$uid) fail('Please log in again.', 401);
 $role = normRole(sessionFirst(['role_name', 'role', 'user_role']));
 $seeAll = str_contains($role, 'admin') || str_contains($role, 'manager');
 if (!$seeAll && !str_contains($role, 'sales')) fail('You do not have access to bookings.', 403);
+
+// Run booking lifecycle automation only after authorization.
+try { completeFinishedBookings($db, $DB_CRM ?? ''); }   // Confirmed + past date + fully paid -> Completed, and the "please rate us" message
+catch (Throwable $e) { error_log('sales-bookings-api: completeFinishedBookings failed: ' . $e->getMessage()); }
 $staffName = sessionFirst(['user_name', 'name', 'full_name']) ?: 'Sales Staff';
 $canRequestPayments = !$seeAll;      // Request Full Payment belongs to Sales Staff; Manager / Admin only view bookings
 $canUpdateProgress = !$seeAll;       // so does the food / service progress (Preparing, Ready, Delivered...)
@@ -154,7 +156,8 @@ if ($action === 'request_payment') {
             $cv->execute([$b['inquiry_id']]);
             if ($conv = $cv->fetch()) {
                 $ev = trim((string)($b['event_title'] ?? ''));
-                $text = 'Hi! Please settle the remaining balance of **' . quotePeso($balance) . '** for **' . ($ev !== '' ? $ev : 'your event')
+                $service = arrangementOrderLabel($b['arrangement'] ?? '', $ev);
+                $text = 'Hi! Please settle the remaining balance of **' . quotePeso($balance) . '** for **' . $service
                       . '** on or before **' . $dueLabel . '**. Tap Pay Now below to pay online (GCash or Maya).'
                       . ' You can also check your payment details in **My Bookings > Payment Details**, or tap **View Payment Details** below.'
                       . ($note !== '' ? ' Note from our team: ' . $note : '');
@@ -169,7 +172,8 @@ if ($action === 'request_payment') {
         if ($db->inTransaction()) $db->rollBack();
         throw $e;
     }
-    $nfEvent = trim((string)($b['event_title'] ?? '')) !== '' ? $b['event_title'] : 'your event';
+    $nfEvent = trim((string)($b['event_title'] ?? '')) !== '' ? $b['event_title'] : 'your order';
+    $nfService = arrangementOrderLabel($b['arrangement'] ?? '', $nfEvent);
     $nfRef = $b['booking_ref'] ?: 'BK-' . str_pad((string)$b['booking_id'], 4, '0', STR_PAD_LEFT);
     if ($key === 'ready_pickup' && arrangementCanonical((string) ($b['arrangement'] ?? '')) === 'pickup') {
         $recipient = EmailNotificationService::customerRecipient($db, (int) $b['customer_id'], (string) ($b['customer_email'] ?? ''), (string) ($b['customer_name'] ?? ''));
@@ -183,10 +187,9 @@ if ($action === 'request_payment') {
             [
                 'heading' => 'Ready for Pickup',
                 'greeting' => $recipient['name'],
-                'message' => 'Your Customer Pickup booking is ready.',
+                'message' => 'Your pickup order is ready for collection.',
                 'rows' => [
                     'Booking reference' => $nfRef,
-                    'Event name' => $nfEvent,
                     'Pickup date' => !empty($b['event_date']) ? date('F j, Y', strtotime((string) $b['event_date'])) : '',
                     'Pickup time' => !empty($b['event_time']) ? date('g:i A', strtotime((string) $b['event_time'])) : '',
                     'Pickup address' => (string) ($b['location'] ?? ''),
@@ -214,8 +217,9 @@ if ($action === 'request_payment') {
                 'message' => 'Thank you for choosing Espinosilla\'s Kainan. We invite you to share feedback about your experience.',
                 'rows' => [
                     'Booking reference' => $nfRef,
-                    'Event name' => $nfEvent,
-                    'Event date' => !empty($b['event_date']) ? date('F j, Y', strtotime((string) $b['event_date'])) : '',
+                    'Service' => arrangementOrderLabel($b['arrangement'] ?? '', $b['event_title'] ?? ''),
+                    ...(arrangementCanonical((string)($b['arrangement'] ?? '')) === 'on_site_catering' && trim((string)($b['event_title'] ?? '')) !== '' ? ['Event name' => $nfEvent] : []),
+                    ucfirst(arrangementDateLabel($b['arrangement'] ?? '')) => !empty($b['event_date']) ? date('F j, Y', strtotime((string) $b['event_date'])) : '',
                     'Status' => 'Completed',
                 ],
                 'button_text' => 'View My Bookings',
@@ -227,17 +231,18 @@ if ($action === 'request_payment') {
         );
     }
     // Bell: the customer is asked to pay (+ Admin / Manager see it).
-    $nfEvent = trim((string)($b['event_title'] ?? '')) !== '' ? $b['event_title'] : 'the event';
+    $nfEvent = trim((string)($b['event_title'] ?? '')) !== '' ? $b['event_title'] : 'the order';
+    $nfService = arrangementOrderLabel($b['arrangement'] ?? '', $nfEvent);
     $nfRef = $b['booking_ref'] ?: 'BK-' . str_pad((string)$b['booking_id'], 4, '0', STR_PAD_LEFT);
     notifySend($db, [
         'type' => 'deal', 'kind' => 'booking', 'ref' => $nfRef,
         'title' => 'Payment requested',
-        'message' => $staffName . ' requested ' . quotePeso($balance) . ' for ' . $nfEvent . ' (' . $nfRef . '), due ' . $dueLabel . '.',
+        'message' => $staffName . ' requested ' . quotePeso($balance) . ' for the ' . arrangementServiceLabel($b['arrangement'] ?? '', $b['event_title'] ?? '') . ' (' . $nfRef . '), due ' . $dueLabel . '.',
         'user_ids' => [(int)$b['customer_id']],
         'exclude_user_id' => $uid,
         'customer' => [
             'title' => 'Payment requested',
-            'message' => 'Please pay the remaining ' . quotePeso($balance) . ' for ' . $nfEvent . ' on or before ' . $dueLabel . '.',
+            'message' => 'Please pay the remaining ' . quotePeso($balance) . ' for ' . $nfService . ' on or before ' . $dueLabel . '.',
         ],
     ]);
     $st = $db->prepare(paymentRequestSelect() . ' WHERE pr.id = ?');
@@ -290,8 +295,9 @@ if ($action === 'update_progress') {
         if ($db->inTransaction()) $db->rollBack();
         throw $e;
     }
-    // Event name and reference used by the chat message and the bell notification below.
-    $nfEvent = trim((string)($b['event_title'] ?? '')) !== '' ? trim((string)$b['event_title']) : 'your event';
+    // Service wording and reference used by the chat message and bell notification below.
+    $nfEvent = trim((string)($b['event_title'] ?? '')) !== '' ? trim((string)$b['event_title']) : 'your order';
+    $nfService = arrangementOrderLabel($b['arrangement'] ?? '', $nfEvent);
     $nfRef = $b['booking_ref'] ?: 'BK-' . str_pad((string)$b['booking_id'], 4, '0', STR_PAD_LEFT);
     // Bell: tell the customer (the last step also completes the booking, which then asks for feedback).
     // Inbox: the same update as a chat message under the assigned staff's name (the last step is skipped: the "Rate Now" message follows it).
@@ -300,7 +306,7 @@ if ($action === 'update_progress') {
             $cv = $db->prepare("SELECT id FROM `$DB_CRM`.cib_conversations WHERE inquiry_id = ? LIMIT 1");
             $cv->execute([$b['inquiry_id']]);
             if ($conv = $cv->fetch()) {
-                $text = 'Hi! ' . str_replace('{event}', '**' . $nfEvent . '**', $def['notify']);
+                $text = 'Hi! ' . str_replace('{event}', '**' . $nfService . '**', $def['notify']);
                 $at = now();
                 $db->prepare("INSERT INTO `$DB_CRM`.cib_messages (conversation_id, sender_type, sender_name, message, attachments, created_at) VALUES (?,?,?,?,NULL,?)")
                    ->execute([$conv['id'], 'staff', $staffName, $text, $at]);
@@ -311,7 +317,7 @@ if ($action === 'update_progress') {
     if (!empty($b['customer_id']) && $def) {
         notifySend($db, [
             'type' => 'deal', 'kind' => 'booking', 'ref' => $nfRef,
-            'title' => $def['title'], 'message' => str_replace('{event}', $nfEvent, $def['notify']),
+            'title' => $def['title'], 'message' => str_replace('{event}', $nfService, $def['notify']),
             'user_ids' => [(int)$b['customer_id']], 'include_admins' => false,
         ]);
     }

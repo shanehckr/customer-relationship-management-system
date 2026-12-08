@@ -193,7 +193,7 @@ function notifyTicketStaff($db, array $ticket, int $customerId, string $title, s
 /** First chat message when a Sales Staff takes an inquiry (used by sales-available.php and manager-admin-inquiries.php). */
 function nfWelcomeMessage(string $event, string $staffName): string
 {
-    $event = trim($event) !== '' ? trim($event) : 'your event';
-    return 'Hi! Thank you for your inquiry for **' . $event . '**. I\'m ' . $staffName
-         . ' from our catering team and I\'ll be helping you with it. Feel free to message me here if you have any questions.';
+    $event = trim($event) !== '' ? trim($event) : 'your inquiry';
+    return 'Hi! Thank you for reaching out about **' . $event . '**. I\'m ' . $staffName
+         . ' from our team and I\'ll be helping you with it. Feel free to message me here if you have any questions.';
 }

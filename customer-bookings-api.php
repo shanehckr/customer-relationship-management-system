@@ -148,11 +148,13 @@ function customerContact(AppDatabase $db, array $b): array {
 
 /** One booking row -> everything the page might want, flat + nested. */
 function bookingMenuItems(AppDatabase $db, int $bookingId): array {
-    $st = $db->prepare('SELECT item_name_snapshot, serving_option_snapshot, quantity, unit_price, subtotal
-                        FROM booking_items WHERE booking_id = ? ORDER BY booking_item_id ASC');
+    $st = $db->prepare('SELECT bi.item_name_snapshot, bi.serving_option_snapshot, bi.quantity, bi.unit_price, bi.subtotal, mi.category
+                        FROM booking_items bi LEFT JOIN menu_items mi ON mi.menu_item_id = bi.menu_item_id
+                        WHERE bi.booking_id = ? ORDER BY bi.booking_item_id ASC');
     $st->execute([$bookingId]);
     return array_map(static fn(array $item): array => [
         'name' => (string)$item['item_name_snapshot'],
+        'category' => (string)($item['category'] ?? ''),
         'serving_option' => (string)($item['serving_option_snapshot'] ?? ''),
         'quantity' => (float)$item['quantity'],
         'unit_price' => (float)$item['unit_price'],
@@ -361,7 +363,7 @@ switch ($action) {
         $b = ownBooking($db, $customerId, $_POST['booking_id'] ?? 0);
 
         // Feedback opens only after the event is finished (Completed).
-        if (!preg_match('/completed/i', (string)$b['booking_status'])) fail('Feedback opens after your event is completed.', 409);
+        if (!preg_match('/completed/i', (string)$b['booking_status'])) fail('Feedback opens after your order is completed.', 409);
 
         $rating = (int)($_POST['rating'] ?? 0);
         if ($rating < 1 || $rating > 5) fail('Please select a rating from 1 to 5 stars.');
