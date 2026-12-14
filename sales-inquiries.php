@@ -435,4 +435,65 @@ if ($action === 'quotation_send') {
     out(['success' => true, 'message' => 'Quotation sent to the customer.', 'quotation' => $quote, 'stage' => 'Quotation Sent', 'inquiry_update' => $inquiryUpdate]);
 }
 
+if ($action === 'cancel') {
+    if ($_SERVER['REQUEST_METHOD'] !== 'POST') fail('POST required.', 405);
+    $lead = myLead($db, $staff, (string)($_POST['inquiry_ref'] ?? ''));
+    $iid = (int)$lead[$LEAD_PK];
+    $reason = trim((string)($_POST['reason'] ?? ''));
+    if (mb_strlen($reason) < 3) fail('Please write a short reason for the customer (at least 3 characters).', 422);
+    if (mb_strlen($reason) > 500) fail('The reason is too long (max 500 characters).', 422);
+    $inquiryTitle = arrangementInquiryTitle($lead['arrangement'] ?? '', $lead['event_name'] ?? '');
+    $db->beginTransaction();
+    try {
+        $lock = $db->prepare("SELECT stage FROM leads WHERE `$LEAD_PK` = ? AND assigned_staff_id = ? FOR UPDATE");
+        $lock->execute([$iid, $staff['id']]);
+        $locked = $lock->fetch();
+        if (!$locked) { $db->rollBack(); fail('This inquiry is not assigned to you.', 403); }
+        if (in_array((string)$locked['stage'], ['Cancelled', 'Declined', 'Completed'], true)) { $db->rollBack(); fail('This inquiry is already closed.', 409); }
+        // allowed even after a quotation was sent, but not once the customer accepted it (the deposit may already be on its way)
+        $qs = $db->prepare("SELECT 1 FROM quotations WHERE inquiry_id = ? AND (LOWER(status) LIKE '%accept%' OR LOWER(status) LIKE '%approv%') LIMIT 1");
+        $qs->execute([$iid]);
+        if ($qs->fetchColumn()) { $db->rollBack(); fail('The customer already accepted the quotation, so this inquiry can no longer be cancelled here.', 409); }
+        $bk = $db->prepare('SELECT 1 FROM bookings WHERE inquiry_id = ? LIMIT 1');
+        $bk->execute([$iid]);
+        if ($bk->fetchColumn()) { $db->rollBack(); fail('This inquiry is already a confirmed booking.', 409); }
+
+        $db->prepare("UPDATE leads SET stage = 'Cancelled', declined_at = ?, decline_reason = ? WHERE `$LEAD_PK` = ?")
+           ->execute([now(), $reason, $iid]);
+        // a quotation the customer could still answer is closed too (shown as Cancelled)
+        $db->prepare("UPDATE quotations SET status = 'Declined' WHERE inquiry_id = ? AND LOWER(status) IN ('sent','negotiation')")->execute([$iid]);
+
+        // tell the customer in the chat too, with the reason
+        $cv = $db->prepare("SELECT id FROM `$DB_CRM`.cib_conversations WHERE inquiry_id = ? LIMIT 1");
+        $cv->execute([$iid]);
+        if ($conv = $cv->fetch()) {
+            $text = 'I am sorry, but we had to cancel your inquiry for **' . $inquiryTitle . '**. Reason: ' . $reason . ' You are welcome to send a new inquiry anytime.';
+            $db->prepare("INSERT INTO `$DB_CRM`.cib_messages (conversation_id, sender_type, sender_name, message, attachments, created_at) VALUES (?,?,?,?,NULL,?)")
+               ->execute([$conv['id'], 'staff', $staff['name'], $text, now()]);
+            $db->prepare("UPDATE `$DB_CRM`.cib_conversations SET updated_at = ?, sales_read_at = ? WHERE id = ?")->execute([now(), now(), $conv['id']]);
+        }
+        $db->commit();
+    } catch (Throwable $e) {
+        if ($db->inTransaction()) $db->rollBack();
+        throw $e;
+    }
+    $nfRef = !empty($lead['inquiry_ref']) ? $lead['inquiry_ref'] : 'INQ-' . str_pad((string)$iid, 4, '0', STR_PAD_LEFT);
+    try {
+        notifySend($db, [
+            'type' => 'lead', 'kind' => 'inquiry', 'ref' => $nfRef,
+            'title' => 'Inquiry cancelled',
+            'message' => $staff['name'] . ' cancelled ' . $nfRef . ' (' . $inquiryTitle . '). Reason: ' . $reason,
+            'user_ids' => [(int)($lead['customer_id'] ?? 0)],
+            'exclude_user_id' => $staff['id'],
+            'customer' => [
+                'title' => 'Your inquiry was cancelled',
+                'message' => 'Your ' . strtolower($inquiryTitle) . ' inquiry was cancelled by our sales team. Reason: ' . $reason . ' You are welcome to send a new inquiry anytime.',
+            ],
+        ]);
+    } catch (Throwable $e) {
+        error_log('sales-inquiries cancel notification failed for inquiry ' . $iid . ': ' . $e->getMessage());
+    }
+    out(['success' => true, 'message' => 'Inquiry cancelled. The customer was notified.']);
+}
+
 fail('Unknown action.', 400);

@@ -1165,3 +1165,210 @@ html .login-panel form input:autofill {
     color: #0d1712 !important;
   }
 }
+
+
+/* ==========================================================================
+   FIESTA WELCOME PANEL (desktop) - log in / sign up / forgot / reset password
+   Same layout as the first fiesta version (text straight on the green), improved:
+   the green fades out left -> right like the customer Home banner, so the food
+   photo is fully bright on the right, plus a light diagonal sweep, bunting, gold accents.
+   Mobile (<= 768px) is untouched: the panel is hidden there.
+   KEEP THIS BLOCK AT THE VERY BOTTOM OF THE FILE.
+   ========================================================================== */
+@media (min-width: 769px) {
+  .welcome-panel {
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+    background-color: #064d33;
+    background-image:
+      linear-gradient(100deg, rgba(3, 50, 33, 0.97) 0%, rgba(4, 66, 43, 0.9) 34%, rgba(6, 92, 60, 0.45) 62%, rgba(6, 92, 60, 0) 88%),
+      linear-gradient(0deg, rgba(2, 28, 19, 0.45) 0%, rgba(2, 28, 19, 0) 40%),
+      url("../uploads/menu/food-background-home.jpg");
+    background-size: cover, cover, auto 108%;
+    background-position: center, center, 72% 40%;
+    background-repeat: no-repeat;
+    animation: fiestaZoom 28s ease-in-out infinite alternate;
+  }
+
+  /* bunting (banderitas) strung across the top */
+  .welcome-panel::before {
+    content: "";
+    position: absolute;
+    z-index: 1;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 66px;
+    background-image: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='264' height='66' viewBox='0 0 264 66'><path d='M0 6 Q132.0 40 264 6' stroke='%23fff3d6' stroke-width='2.4' fill='none' stroke-linecap='round'/><path d='M5.4 7.6L38.6 14.8L14.4 46.4Z' fill='%235cb946'/><path d='M5.4 7.6L38.6 14.8L37.6 19.7L4.3 12.5Z' fill='%2384d36b'/><path d='M49.1 16.6L82.9 20.9L61.4 54.5Z' fill='%23f9b82a'/><path d='M49.1 16.6L82.9 20.9L82.2 25.9L48.5 21.5Z' fill='%23fdd466'/><path d='M93.0 21.8L127.0 23.3L108.5 58.5Z' fill='%23f06a35'/><path d='M93.0 21.8L127.0 23.3L126.8 28.3L92.8 26.8Z' fill='%23f78d5f'/><path d='M137.0 23.3L171.0 21.8L155.5 58.5Z' fill='%235cb946'/><path d='M137.0 23.3L171.0 21.8L171.2 26.8L137.2 28.3Z' fill='%2384d36b'/><path d='M181.1 20.9L214.9 16.6L202.6 54.5Z' fill='%23f9b82a'/><path d='M181.1 20.9L214.9 16.6L215.5 21.5L181.8 25.9Z' fill='%23fdd466'/><path d='M225.4 14.8L258.6 7.6L249.6 46.4Z' fill='%23f06a35'/><path d='M225.4 14.8L258.6 7.6L259.7 12.5L226.4 19.7Z' fill='%23f78d5f'/></svg>");
+    background-repeat: repeat-x;
+    background-position: center top;
+    background-size: 264px 66px;
+    filter: drop-shadow(0 4px 5px rgba(0, 0, 0, 0.4));
+    pointer-events: none;
+    animation: fiestaSway 6s ease-in-out infinite;
+  }
+
+  /* warm string lights hanging under the bunting + a few confetti dots (photo side only) */
+  .welcome-panel::after {
+    content: "";
+    position: absolute;
+    z-index: 1;
+    inset: 0;
+    background-image:
+      url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='150' height='44' viewBox='0 0 150 44'><path d='M0 5Q75 26 150 5' stroke='%23201508' stroke-opacity='.75' stroke-width='1.3' fill='none'/><circle cx='21.0' cy='18.1' r='10' fill='%23ffcf70' fill-opacity='.22'/><rect x='19.4' y='10.1' width='3.2' height='4.2' rx='1' fill='%23201508'/><circle cx='21.0' cy='19.1' r='3.8' fill='%23ffe3a1'/><circle cx='20.0' cy='18.1' r='1.3' fill='%23fff'/><circle cx='48.0' cy='22.1' r='10' fill='%23ffcf70' fill-opacity='.22'/><rect x='46.4' y='14.1' width='3.2' height='4.2' rx='1' fill='%23201508'/><circle cx='48.0' cy='23.1' r='3.8' fill='%23ffe3a1'/><circle cx='47.0' cy='22.1' r='1.3' fill='%23fff'/><circle cx='75.0' cy='23.5' r='10' fill='%23ffcf70' fill-opacity='.22'/><rect x='73.4' y='15.5' width='3.2' height='4.2' rx='1' fill='%23201508'/><circle cx='75.0' cy='24.5' r='3.8' fill='%23ffe3a1'/><circle cx='74.0' cy='23.5' r='1.3' fill='%23fff'/><circle cx='102.0' cy='22.1' r='10' fill='%23ffcf70' fill-opacity='.22'/><rect x='100.4' y='14.1' width='3.2' height='4.2' rx='1' fill='%23201508'/><circle cx='102.0' cy='23.1' r='3.8' fill='%23ffe3a1'/><circle cx='101.0' cy='22.1' r='1.3' fill='%23fff'/><circle cx='129.0' cy='18.1' r='10' fill='%23ffcf70' fill-opacity='.22'/><rect x='127.4' y='10.1' width='3.2' height='4.2' rx='1' fill='%23201508'/><circle cx='129.0' cy='19.1' r='3.8' fill='%23ffe3a1'/><circle cx='128.0' cy='18.1' r='1.3' fill='%23fff'/></svg>"),
+      radial-gradient(circle at 68% 22%, #f5c451 0 3px, transparent 4px),
+      radial-gradient(circle at 90% 20%, #ef6a3b 0 3px, transparent 4px),
+      radial-gradient(circle at 78% 38%, #fff3d6 0 2px, transparent 3px),
+      radial-gradient(circle at 95% 52%, #f5c451 0 2.5px, transparent 3.5px),
+      radial-gradient(circle at 70% 64%, #2bb673 0 3px, transparent 4px),
+      radial-gradient(circle at 86% 80%, #fff3d6 0 2px, transparent 3px);
+    background-repeat: repeat-x, no-repeat, no-repeat, no-repeat, no-repeat, no-repeat, no-repeat;
+    background-position: center 58px, 0 0, 0 0, 0 0, 0 0, 0 0, 0 0;
+    background-size: 150px 44px, 100% 100%, 100% 100%, 100% 100%, 100% 100%, 100% 100%, 100% 100%;
+    pointer-events: none;
+    animation: fiestaTwinkle 4.5s ease-in-out infinite;
+  }
+
+  .welcome-panel .welcome-content {
+    position: relative;
+    z-index: 2;
+    max-width: 440px;
+  }
+
+  .welcome-panel .welcome-label {
+    display: inline-block;
+    margin-bottom: 14px;
+    padding: 5px 13px;
+    border: 1px solid rgba(245, 196, 81, 0.5);
+    border-radius: 999px;
+    background: rgba(245, 196, 81, 0.14);
+    color: #f8d27a;
+    font-size: 12px;
+    letter-spacing: 2.8px;
+  }
+
+  .welcome-panel h2 {
+    display: inline-block;
+    font-size: 40px;
+    font-weight: 800;
+    line-height: 1.12;
+    letter-spacing: -0.015em;
+    color: #ffffff;
+    background: linear-gradient(90deg, #ffffff 0%, #fff3d6 50%, #f5c451 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    filter: drop-shadow(0 2px 14px rgba(0, 0, 0, 0.35));
+  }
+
+  .welcome-panel .accent {
+    width: 84px;
+    height: 5px;
+    margin: 18px 0;
+    background: linear-gradient(90deg, #f5c451 0%, #ef6a3b 55%, #2bb673 100%);
+  }
+
+  /* a light glint sweeps across the gold bar every few seconds */
+  .welcome-panel .accent {
+    position: relative;
+    overflow: hidden;
+  }
+  .welcome-panel .accent::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: -50%;
+    width: 45%;
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.9), transparent);
+    animation: fiestaGlint 4s ease-in-out 1.4s infinite;
+  }
+
+  .welcome-panel .description {
+    margin-bottom: 0;
+    font-size: 18px;
+    line-height: 1.6;
+    color: #fff3d6;
+    text-shadow: 0 1px 10px rgba(0, 0, 0, 0.4);
+  }
+
+  /* text fades up one line after another when the page opens */
+  .welcome-panel .welcome-label,
+  .welcome-panel h2,
+  .welcome-panel .accent,
+  .welcome-panel .description {
+    animation: fiestaRise 0.7s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  .welcome-panel .welcome-label { animation-delay: 0.10s; }
+  .welcome-panel h2 { animation-delay: 0.22s; }
+  .welcome-panel .accent { animation-delay: 0.34s; }
+  .welcome-panel .description { animation-delay: 0.46s; }
+}
+
+@keyframes fiestaGlint {
+  0% { left: -50%; }
+  45%, 100% { left: 120%; }
+}
+
+@keyframes fiestaZoom {
+  from { background-size: cover, cover, auto 108%; }
+  to { background-size: cover, cover, auto 122%; }
+}
+
+@keyframes fiestaRise {
+  from { opacity: 0; transform: translateY(16px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes fiestaSway {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(2px); }
+}
+
+@keyframes fiestaTwinkle {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .welcome-panel,
+  .welcome-panel::before,
+  .welcome-panel::after,
+  .welcome-panel .welcome-label,
+  .welcome-panel h2,
+  .welcome-panel .accent,
+  .welcome-panel .description,
+  .welcome-panel .accent::after { animation: none; }
+}
+
+
+/* ==========================================================================
+   LOGIN PROTECTION: "Forgot Password?" is highlighted after low attempts / lock
+   (login.php adds the class "is-suggested" to the link). Keep this block LAST.
+   ========================================================================== */
+.forgot.is-suggested {
+  font-size: 14px;
+  font-weight: 700 !important;
+  text-decoration: underline !important;
+  text-underline-offset: 3px;
+  animation: forgotNudge 1.6s ease-in-out 2;
+}
+
+@media (max-width: 768px) {
+  html.dark-mode .forgot.is-suggested,
+  html.light-mode .forgot.is-suggested {
+    text-decoration: underline !important;
+    font-weight: 700 !important;
+  }
+}
+
+@keyframes forgotNudge {
+  0%, 100% { transform: translateX(0); }
+  25% { transform: translateX(-3px); }
+  75% { transform: translateX(3px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .forgot.is-suggested { animation: none; }
+}

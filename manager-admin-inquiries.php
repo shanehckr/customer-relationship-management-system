@@ -155,7 +155,17 @@ if ($action === 'list') {
 
 if ($action === 'reassign') {
     if ($_SERVER['REQUEST_METHOD'] !== 'POST') fail('POST required.', 405);
-    $id = leadIdFromRef((string)($_POST['inquiry_ref'] ?? ''));
+    // Public references like EK-2026-265EB are not numeric: look the exact reference up first (same as sales-available.php),
+    // then fall back to the legacy INQ-0007 / plain ID forms.
+    $reference = trim((string)($_POST['inquiry_ref'] ?? ''));
+    $id = 0;
+    if ($reference !== '') {
+        $lookup = $db->prepare('SELECT `' . $LEAD_PK . '` FROM leads WHERE inquiry_ref = ? OR inquiry_reference = ? LIMIT 1');
+        $lookup->execute([$reference, $reference]);
+        $id = (int)$lookup->fetchColumn();
+        if (!$id && preg_match('/^INQ-(\d+)$/i', $reference, $legacy)) $id = (int)$legacy[1];
+        elseif (!$id && ctype_digit($reference)) $id = (int)$reference;
+    }
     $newId = (int)($_POST['new_staff_id'] ?? 0);
     $newName = trim((string)($_POST['new_staff_name'] ?? ''));
     if (!$id) fail('Inquiry not found.', 404);
@@ -164,11 +174,13 @@ if ($action === 'reassign') {
 
     $db->beginTransaction();
     try {
-        $cur = $db->prepare("SELECT event_name, arrangement, inquiry_ref, customer_id, customer_name, notes, assigned_staff_id, assigned_staff_name
+        $cur = $db->prepare("SELECT stage, event_name, arrangement, inquiry_ref, customer_id, customer_name, notes, assigned_staff_id, assigned_staff_name
                              FROM leads WHERE `$LEAD_PK` = ? FOR UPDATE");
         $cur->execute([$id]);
         $lead = $cur->fetch();
         if (!$lead) { $db->rollBack(); fail('Inquiry not found.', 404); }
+        // a cancelled / declined inquiry is closed: it cannot be given to another Sales Staff member
+        if (in_array((string)($lead['stage'] ?? ''), ['Cancelled', 'Declined'], true)) { $db->rollBack(); fail('This inquiry is cancelled, so it cannot be reassigned.', 409); }
 
         // an inquiry nobody accepted yet moves to "In Progress" once a staff member is given; other stages stay as they are
         $db->prepare("UPDATE leads SET assigned_staff_id = ?, assigned_staff_name = ?, claimed_at = ?,

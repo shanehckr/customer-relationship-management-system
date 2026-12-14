@@ -1,4 +1,6 @@
 <?php
+/* This API declares its own out() / fail() / now() helpers, so it must not load inquiry-common.php (which declares them too). */
+if (!defined('SKIP_BOOKING_DEADLINES')) define('SKIP_BOOKING_DEADLINES', true);
 /* ------------------------- 1. SETTINGS (edit these) ------------------------- */
 $DB_NAME     = 'catering_crm';
 $DB_CATERING = 'catering_crm';   // leads table (same value as in inquiry-common.php)
@@ -132,7 +134,7 @@ function assignedOnly(): string {
 }
 
 function conversationQuery(AppDatabase $db, string $where, array $args): array {
-    global $CUSTOMER_TABLE, $CUSTOMER_ID_COL, $CUSTOMER_NAME_SQL, $CUSTOMER_EMAIL_COL, $CUSTOMER_PHOTO_SQL;
+    global $DB_CATERING, $LEAD_PK, $CUSTOMER_TABLE, $CUSTOMER_ID_COL, $CUSTOMER_NAME_SQL, $CUSTOMER_EMAIL_COL, $CUSTOMER_PHOTO_SQL;
     $base = "cv.id, cv.customer_id, cv.title, cv.reference, cv.status, cv.inquiry_id,
         cv.created_at, cv.updated_at,
         (SELECT CASE WHEN LOWER(COALESCE(l.arrangement,'')) LIKE '%pick%' THEN 'Pickup Inquiry'

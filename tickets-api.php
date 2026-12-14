@@ -356,6 +356,30 @@ try {
                 $log($action === "resolve" ? "Ticket resolved" : "Ticket status changed to " . $status);
                 $touch();
                 $newStatus = $status;
+
+                // Resolved: also post a message in the customer's Inbox thread (shows as a reply from the CS staff who resolved it,
+                // counts as unread for the customer, and the thread stays read-only because the ticket is now Resolved).
+                if ($status === "Resolved") {
+                    $custName = trim((string) (ticketsRows($conn, "SELECT full_name FROM users WHERE user_id = ? LIMIT 1", "i", [(int) $ticket["customer_id"]])[0]["full_name"] ?? ""));
+                    $firstName = $custName !== "" ? explode(" ", $custName)[0] : "there";
+                    $resolvedText = "Hi " . $firstName . ", your ticket " . nfTicketRef($ticket) . " (" . $ticket["subject"] . ") has been marked as resolved. "
+                        . "If you still need help, you can reopen the ticket from your Inbox and we will gladly assist you.";
+                    if (ticketsRows($conn, "SHOW COLUMNS FROM cib_ticket_messages LIKE 'sender_id'")) {
+                        ticketsRun(
+                            $conn,
+                            "INSERT INTO cib_ticket_messages (ticket_id, sender_type, sender_name, sender_id, message, attachments, created_at) VALUES (?,?,?,?,?,?,?)",
+                            "ississs",
+                            [$ticketId, "staff", $staffName, $sessionUserId, $resolvedText, null, ticketsNow()]
+                        );
+                    } else {
+                        ticketsRun(
+                            $conn,
+                            "INSERT INTO cib_ticket_messages (ticket_id, sender_type, sender_name, message, attachments, created_at) VALUES (?,?,?,?,?,?)",
+                            "isssss",
+                            [$ticketId, "staff", $staffName, $resolvedText, null, ticketsNow()]
+                        );
+                    }
+                }
             }
         } elseif ($action === "update_priority") {
             $priority = ticketsPostString("priority");

@@ -114,13 +114,19 @@ const crmPeriodField = d => {
   const pane = Array.from(document.querySelectorAll('#reportsPage .tab-pane[data-report-type]')).find(p => p.dataset.reportType === d.type && p.dataset.reportTitle === d.title);
   return d.dateLabel || (pane && pane.dataset.dateLabel) || (page && page.dataset.dateLabel) || (d.type === 'customer' ? 'Date Added' : 'Date Submitted');
 };
+// "Monthly" + the dates shown on the page  ->  "Monthly (Dec 1, 2026 \u2013 Dec 31, 2026)"
+const crmPeriodText = d => {
+  const base = String(d.range || '').trim(), dates = String(d.rangeDates || '').trim();
+  return dates && !base.includes(dates) ? (base ? base + ' (' + dates + ')' : dates) : base;
+};
 const crmPeriodLabel = d => {
   return 'Period (' + crmPeriodField(d) + ')';
 };
 
 // Export one conventional CSV per report so each file can use its own record columns.
-function crmExportReportCSV() {
+async function crmExportReportCSV() {
   const list = crmAllReports();
+  const sheets = [];   // one { d, out } per report tab
   const csvCell = value => {
     if (typeof value === 'number' && Number.isFinite(value)) return String(value);
     let s = value == null ? '' : String(value);
@@ -147,7 +153,7 @@ function crmExportReportCSV() {
     const columns = ['Period', 'Period Field', 'Section', 'Row Type', 'Metric/Category', 'Value', 'Unit', 'Details', ...(hasRecordColumns ? table.headers : [])];
     const out = [columns];
     const addRow = (section, rowType, metric, value, unit, details = '', record = []) => {
-      out.push([d.range, crmPeriodField(d), section, rowType, metric, value, unit, details, ...(hasRecordColumns ? record : [])]);
+      out.push([crmPeriodText(d), crmPeriodField(d), section, rowType, metric, value, unit, details, ...(hasRecordColumns ? record : [])]);
     };
 
     d.stats.forEach(([label, value]) => {
@@ -183,6 +189,68 @@ function crmExportReportCSV() {
       if (!table.rows.length) addRow(table.title || 'Records', 'Empty', 'Records', 0, 'Count', 'No records for this period.');
     }
 
+    sheets.push({ d, out });
+  });
+
+  // ---- formatted workbook: header band, auto-fit columns, frozen header, filter ----
+  if (await crmLoadExcelJS()) {
+    const GREEN = 'FF165C43', LINE = 'FFD9DEE3', ZEBRA = 'FFF6F8F7';
+    const line = { style: 'thin', color: { argb: LINE } };
+    const box = { top: line, left: line, bottom: line, right: line };
+    const wb = new ExcelJS.Workbook();
+    const used = {};
+    sheets.forEach(({ d, out }) => {
+      let name = crmTabName(d).replace(/[\\\/\?\*\[\]:]/g, '').slice(0, 31) || 'Report';
+      let n = 2;
+      while (used[name.toLowerCase()]) name = name.slice(0, 28) + ' ' + (n++);
+      used[name.toLowerCase()] = true;
+      const ws = wb.addWorksheet(name, { views: [{ state: 'frozen', ySplit: 1, showGridLines: false }] });
+      const headers = out[0];
+      // keep long text from being cut off by turning it into text cells; numbers stay numbers
+      out.forEach(row => ws.addRow(row.map(v => v == null ? '' : v)));
+      // AUTO-FIT: width of every column = its longest line (min 10, max 48; long text wraps beyond that)
+      const MIN_W = 10, MAX_W = 48;
+      headers.forEach((h, ci) => {
+        let longest = 0;
+        out.forEach(row => {
+          const cell = row[ci];
+          const lines = String(cell == null ? '' : cell).split(/\r?\n/);
+          lines.forEach(l => { longest = Math.max(longest, l.length); });
+        });
+        ws.getColumn(ci + 1).width = Math.min(MAX_W, Math.max(MIN_W, longest + 3));
+      });
+      // header row
+      const head = ws.getRow(1);
+      head.height = 24;
+      head.eachCell(c => {
+        c.font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FFFFFFFF' } };
+        c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: GREEN } };
+        c.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
+        c.border = box;
+      });
+      // body rows: borders, light zebra, wrap long text, numbers right-aligned
+      for (let r = 2; r <= out.length; r++) {
+        const row = ws.getRow(r);
+        for (let c = 1; c <= headers.length; c++) {
+          const cell = row.getCell(c);
+          const isNum = typeof cell.value === 'number';
+          cell.font = { name: 'Calibri', size: 11 };
+          cell.border = box;
+          cell.alignment = { vertical: 'top', horizontal: isNum ? 'right' : 'left', wrapText: true };
+          if (r % 2 === 1) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: ZEBRA } };
+        }
+      }
+      ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: headers.length } };
+      ws.pageSetup = { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 };
+    });
+    const buf = await wb.xlsx.writeBuffer();
+    crmSaveBlob(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
+      crmFileName(crmPackName(sheets.map(s => s.d)), 'xlsx'));
+    return;
+  }
+
+  // ExcelJS could not be loaded (offline?) -> plain CSV, one file per report
+  sheets.forEach(({ d, out }) => {
     const csv = '\ufeff' + out.map(r => r.map(csvCell).join(',')).join('\r\n');
     crmSaveBlob(new Blob([csv], { type: 'text/csv;charset=utf-8' }), crmFileName(d, 'csv'));
   });
@@ -661,7 +729,7 @@ function crmBuildSheet(wb, d, usedNames) {
 
   // ---- report information (at the BOTTOM of the sheet) ----
   heading('REPORT INFORMATION');
-  [[crmPeriodLabel(d), d.range], ['Report date', d.today], ['Download date', d.today], ['Download time', crmNowTime()]].forEach(row => {
+  [[crmPeriodLabel(d), crmPeriodText(d)], ['Report date', d.today], ['Download date', d.today], ['Download time', crmNowTime()]].forEach(row => {
     ws.mergeCells(r, 1, r, 2); ws.mergeCells(r, 3, r, ncols);
     ws.getCell(r, 1).value = row[0]; ws.getCell(r, 1).font = { bold: true, color: { argb: 'FF555555' } };
     ws.getCell(r, 3).value = row[1]; ws.getCell(r, 3).font = { bold: true };
@@ -878,7 +946,7 @@ function crmPdfSection(d, index, generated) {
 
   return '<article class="report' + (index ? ' report-next' : '') + '">' +
     '<header class="report-header"><h1>' + e(CRM_BUSINESS_NAME.toUpperCase()) + '</h1><h2>' + e(d.title) + '</h2>' +
-    '<p class="period"><b>' + e(crmPeriodLabel(d)) + ':</b> ' + e(d.range) + '</p>' +
+    '<p class="period"><b>' + e(crmPeriodLabel(d)) + ':</b> ' + e(crmPeriodText(d)) + '</p>' +
     '<p class="generated">Generated by ' + e(d.user) + ' | ' + e(generated) + '</p></header>' + sections.join('') + '</article>';
 }
 // Load the print layout; the generated timestamp and user are shown in the report header.

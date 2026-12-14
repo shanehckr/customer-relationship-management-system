@@ -10,6 +10,7 @@
  */
 // Shared session setup: secure cookie settings + 30-minute inactivity timeout (replies 401 "session_expired" as JSON).
 define('SESSION_API', true);
+const MIN_CATERING_PAX = 8; // minimum guests for catering
 require_once __DIR__ . '/session-init.php';
 
 require __DIR__ . '/inquiry-common.php';
@@ -230,8 +231,11 @@ if ($action === 'create' || $action === 'revision_submit') {
     if (mb_strlen($location) > 255) fail('The location must be 255 characters or fewer.');
     // PAX only applies to Buffet with Setup; Pickup / Delivery never store a guest count
     if ($isOnsite) {
-        if (!preg_match('/^\d+$/', $guestsInput) || (int)$guestsInput < 1 || (int)$guestsInput > 5000) {
-            fail('Enter a whole number of guests between 1 and 5,000.');
+        if (!preg_match('/^\d+$/', $guestsInput) || (int)$guestsInput > 5000) {
+            fail('Enter a whole number of guests, up to 5,000.');
+        }
+        if ((int)$guestsInput < MIN_CATERING_PAX) {
+            fail('Our minimum for catering is ' . MIN_CATERING_PAX . ' pax.');
         }
         $guests = (int)$guestsInput;
     } else {
@@ -692,7 +696,21 @@ if ($action === 'cancel') {
     if ($_SERVER['REQUEST_METHOD'] !== 'POST') fail('POST required.', 405);
     $token = $_SERVER['HTTP_X_CSRF_TOKEN'] ?? ($_POST['csrf_token'] ?? '');
     if (empty($_SESSION['csrf_token']) || !hash_equals($_SESSION['csrf_token'], (string)$token)) fail('Session expired. Refresh and try again.', 403);
-    $cancelId = leadIdFromRef((string)($_POST['inquiry_ref'] ?? ''));
+    $cancelRef = trim((string)($_POST['inquiry_ref'] ?? ''));
+    $cancelId = (int)($_POST['inquiry_id'] ?? 0);
+    if ($cancelId) {
+        // an id sent by the page is only trusted if the inquiry is this customer's (checked again below with FOR UPDATE)
+        $own = $db->prepare("SELECT 1 FROM leads WHERE `$LEAD_PK` = ? AND customer_id = ? LIMIT 1");
+        $own->execute([$cancelId, $customerId]);
+        if (!$own->fetchColumn()) $cancelId = 0;
+    }
+    if (!$cancelId && $cancelRef !== '') {
+        // customer references look like EK-2026-E6479 (stored on the lead); only the INQ-0004 style is numeric
+        $rf = $db->prepare("SELECT `$LEAD_PK` FROM leads WHERE (inquiry_ref = ? OR inquiry_reference = ?) AND customer_id = ? LIMIT 1");
+        $rf->execute([$cancelRef, $cancelRef, $customerId]);
+        $cancelId = (int)$rf->fetchColumn();
+        if (!$cancelId && preg_match('/^INQ-\d+$/i', $cancelRef)) $cancelId = leadIdFromRef($cancelRef);
+    }
     $reason = trim((string)($_POST['reason'] ?? ''));
     if (!$cancelId) fail('Inquiry not found.', 404);
 

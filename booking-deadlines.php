@@ -382,7 +382,14 @@ function processDepositDeadlines(AppDatabase $db, string $crm): array {
                 if ($paymentRow['status'] === 'pending') {
                     $paymentId = (int)$paymentRow['id'];
                     $paymentScannedIds[$paymentId] = (string)($paymentRow['invoice_id'] ?? '');
-                    $paymentOutcomes[$paymentId] = xenditResolvePaymentInvoice($paymentRow);
+                    $outcome = xenditResolvePaymentInvoice($paymentRow);
+                    // Our deadline has passed, but Xendit may still list the invoice as open (its expiry can lag, especially in test mode).
+                    // Expire it ourselves: Xendit refuses if it was paid in the meantime, and we re-read the final status below.
+                    if ($outcome['outcome'] === 'pending' && $outcome['invoice_id'] !== '') {
+                        xenditExpireInvoice($outcome['invoice_id']);
+                        $outcome = xenditResolvePaymentInvoice(array_merge($paymentRow, ['invoice_id' => $outcome['invoice_id']]));
+                    }
+                    $paymentOutcomes[$paymentId] = $outcome;
                 }
             }
             if (!deadlineInquiryLock($db, $iid, true, 0)) { $res['deferred_payment']++; continue; }
@@ -748,4 +755,16 @@ function runBookingDeadlinesThrottled(AppDatabase $db, string $crm = ''): void {
     if (is_file($file) && (time() - (int)@filemtime($file)) < 600) return;
     @touch($file);
     runBookingDeadlines($db, $crm);
+}
+
+/* Command-line entry: "php booking-deadlines.php" runs the whole job (used by Task Scheduler / cron).
+   Does nothing when this file is loaded by a page, so the website is not affected. */
+if (PHP_SAPI === 'cli' && isset($argv[0]) && realpath($argv[0]) === realpath(__FILE__)) {
+    if (!isset($db) || !($db instanceof AppDatabase)) {
+        fwrite(STDERR, "booking-deadlines: \$db was not created by config/database.php\n");
+        exit(1);
+    }
+    $cliResult = runBookingDeadlines($db, $DB_CRM ?? 'catering_crm');
+    echo date('Y-m-d H:i:s') . ' ' . json_encode($cliResult) . PHP_EOL;
+    exit(!empty($cliResult['errors']) ? 2 : 0);
 }

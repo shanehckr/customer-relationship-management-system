@@ -7,7 +7,7 @@ declare(strict_types=1);
  *
  *   GET  ?action=get             -> profile + csrf_token
  *   POST ?action=update_profile  -> full_name, phone
- *   POST ?action=email_request   -> email   (sends a 6-digit code to the NEW email through the Gmail API)
+ *   POST ?action=email_request   -> email   (sends a 6-digit code to the NEW email through EmailService)
  *   POST ?action=email_verify    -> code    (changes the login email)
  *   POST ?action=photo_upload    -> photo   (jpg / png / webp, max 2 MB)
  *   POST ?action=photo_remove
@@ -123,48 +123,51 @@ function emailInUse(mysqli $conn, string $email, int $exceptId): bool
     return $found;
 }
 
-/** Sends the verification code with the same Gmail API settings as the payment email (gmail-rest-api.php). */
-function sendCodeEmail(string $to, string $name, string $code): void
+/** Sends the verification code through the CRM mail system (EmailService, same SMTP sender as the payment emails). */
+function sendCodeEmail(string $to, string $name, string $code, int $userId): void
 {
+    global $db;   // inquiry-common.php (loaded by gmail-rest-api.php) creates the shared AppDatabase in $db
     $lib = __DIR__ . "/gmail-rest-api.php";
     if (!is_file($lib)) throw new RuntimeException("gmail-rest-api.php was not found.");
-    require_once $lib;   // defines gmailHttp(), gmailAccessToken(), mimeHeader() and the MAIL_* / GMAIL_* settings
+    require_once $lib;   // loads inquiry-common.php, EmailService, EmailQueueWorker and EmailTemplateRenderer
+    require_once __DIR__ . "/includes/Mail/EmailNotificationService.php";
+    if (!$db instanceof AppDatabase) throw new RuntimeException("Central CRM database (\$db) is unavailable.");
 
-    $h = fn($v) => htmlspecialchars((string) $v, ENT_QUOTES, "UTF-8");
-    $subject = "Espinosilla's Kainan: Confirm your email address";
-    $plain = "Hi " . $name . ",\n\nYour code to confirm your new email address is " . $code
-           . ". It expires in 10 minutes.\n\nIf you did not ask for this, you can ignore this email.\n\n" . "Espinosilla's Kainan";
-    $html = '<div style="margin:0;padding:24px 12px;background:#f3f5f4;font-family:Arial,Helvetica,sans-serif;color:#202724">'
-          . '<div style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #edf0ee;border-radius:6px;text-align:center">'
-          . '<div style="padding:20px 28px 12px;font-size:13px;font-weight:700;color:#156042">Espinosilla\'s Kainan</div>'
-          . '<div style="padding:8px 28px 28px">'
-          . '<h2 style="margin:8px 0 14px;font-size:22px;line-height:1.3;color:#202724">Confirm your new email address</h2>'
-          . '<p style="margin:0 0 14px;font-size:15px;line-height:1.6">Hi ' . $h($name) . ',</p>'
-          . '<p style="margin:0 0 18px;font-size:15px;line-height:1.6">Use this code to confirm your new email address:</p>'
-          . '<div style="display:inline-block;margin:0 auto 18px;padding:16px 20px;background:#f0f7f3;border:1px solid #dce8e1;border-radius:8px;color:#156042;font-size:30px;font-weight:700;letter-spacing:6px">' . $h($code) . '</div>'
-          . '<p style="margin:0 0 8px;font-size:14px;line-height:1.6">It expires in 10 minutes.</p>'
-          . '<p style="margin:0;font-size:14px;line-height:1.6">If you did not ask for this, you can ignore this email.</p>'
-          . '</div><div style="padding:14px 28px;border-top:1px solid #edf0ee;color:#7a837f;font-size:12px">Espinosilla\'s Kainan</div>'
-          . '</div></div>';
+    $service = EmailService::fromApplicationConfig($db);
+    $config = $service->configuration();
+    if (($config["enabled"] ?? false) !== true) {
+        throw new RuntimeException("Mail is disabled: set enabled = true in config/mail.php (MAIL_ENABLED).");
+    }
 
-    $clean = static fn(string $s) => str_replace(["\r", "\n", "<", ">", '"'], "", $s);
-    $boundary = "b_" . bin2hex(random_bytes(12));
-    $raw  = "From: " . mimeHeader(MAIL_FROM_NAME) . " <" . MAIL_FROM . ">\r\n";
-    $raw .= "To: <" . $clean($to) . ">\r\n";
-    $raw .= "Reply-To: " . MAIL_REPLY_TO . "\r\n";
-    $raw .= "Subject: " . mimeHeader($subject) . "\r\n";
-    $raw .= "MIME-Version: 1.0\r\n";
-    $raw .= 'Content-Type: multipart/alternative; boundary="' . $boundary . "\"\r\n\r\n";
-    $raw .= "--" . $boundary . "\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n" . chunk_split(base64_encode($plain)) . "\r\n";
-    $raw .= "--" . $boundary . "\r\nContent-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n" . chunk_split(base64_encode($html)) . "\r\n";
-    $raw .= "--" . $boundary . "--\r\n";
+    $notificationId = EmailNotificationService::queue(
+        $db,
+        $userId,
+        $to,
+        $name,
+        "security_email_change_code",
+        "Espinosilla's Kainan: Confirm your email address",
+        [
+            "heading"  => "Confirm your new email address",
+            "greeting" => $name,
+            "message"  => "Use this code to confirm your new email address. It expires in 10 minutes. If you did not ask for this, you can ignore this email.",
+            "rows"     => ["Verification code" => $code],
+        ],
+        "email-change-code:" . $userId . ":" . bin2hex(random_bytes(12)),   // unique per request so a resend is never de-duplicated
+        "user",
+        $userId
+    );
+    if ($notificationId === null) {
+        throw new RuntimeException("The code email could not be queued (mail disabled, sender not configured, or encryption key missing in config/mail.php).");
+    }
 
-    [$status, $json] = gmailHttp("https://gmail.googleapis.com/gmail/v1/users/me/messages/send", [
-        CURLOPT_POST => true,
-        CURLOPT_POSTFIELDS => json_encode(["raw" => rtrim(strtr(base64_encode($raw), "+/", "-_"), "=")]),
-        CURLOPT_HTTPHEADER => ["Authorization: Bearer " . gmailAccessToken(), "Content-Type: application/json"],
-    ]);
-    if ($status >= 300) throw new RuntimeException("Gmail API error (HTTP " . $status . "): " . ($json["error"]["message"] ?? "send failed"));
+    // Send right away. EmailQueueWorker swallows SMTP errors and only records them, so read the result back.
+    (new EmailQueueWorker($db, $service, $config))->processOne($notificationId);
+    $st = $db->prepare("SELECT delivery_status, error_details FROM notification_logs WHERE notification_id = ? LIMIT 1");
+    $st->execute([$notificationId]);
+    $row = $st->fetch();
+    if (!$row || ($row["delivery_status"] ?? "") !== "SENT") {
+        throw new RuntimeException("Code email was not sent: " . ($row["error_details"] ?? "no delivery details"));
+    }
 }
 
 const PHOTO_DIR_REL = "uploads/profile";
@@ -228,7 +231,7 @@ if ($action === "email_request") {
 
     $code = (string) random_int(100000, 999999);
     try {
-        sendCodeEmail($new, (string) $u["full_name"], $code);
+        sendCodeEmail($new, (string) $u["full_name"], $code, $userId);
     } catch (Throwable $e) {
         error_log("Email change code failed for user " . $userId . ": " . $e->getMessage());
         respond(502, ["success" => false, "message" => "We could not send the code. Please try again in a moment."]);

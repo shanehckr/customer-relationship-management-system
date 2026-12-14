@@ -271,6 +271,14 @@ function crmFetchPage(file, fallback) {
 // Old page names that were renamed: a browser that saved the old name still opens the right page.
 const CRM_PAGE_ALIASES = { "sales-available-inquiries.html": "sales-inquiries.html", "manager-inbox.html": "inbox" };
 
+// The shared page key a sidebar link opens, read from its onclick="loadPage('...')".
+function crmLinkPageKey(link) {
+  const m = (link.getAttribute("onclick") || "").match(/loadPage\('([^']+)'/);
+  if (!m) return "";
+  const k = crmPageKey(m[1]);
+  return CRM_PAGE_ALIASES[k] || k;
+}
+
 function loadPage(pageUrl, clickedElement = null) {
   let key = crmPageKey(pageUrl);
   key = CRM_PAGE_ALIASES[key] || key;
@@ -294,13 +302,14 @@ function loadPage(pageUrl, clickedElement = null) {
     : (CRM_ROLE_FILES.admin && CRM_ROLE_FILES.admin[key]) || key;
 
   // Update the active sidebar link.
+  // A link matches by its shared page key (so 'tickets' and 'manager-admin-ticket.html' both light up the Tickets link),
+  // not by the raw text inside its onclick.
   const navLinks = document.querySelectorAll(".sidebar-nav .nav-link");
   navLinks.forEach((link) => {
     link.classList.remove("active");
-    const onclickAttr = link.getAttribute("onclick") || "";
     if (clickedElement && link === clickedElement) {
       link.classList.add("active");
-    } else if (!clickedElement && onclickAttr.includes("'" + key + "'")) {
+    } else if (!clickedElement && crmLinkPageKey(link) === key) {
       link.classList.add("active");
     }
   });

@@ -89,7 +89,8 @@ try {
             "page" => $r["page"],
             "ref" => $r["ref"],
             "read" => (int) $r["is_read"] === 1,
-            "createdAt" => date("c", strtotime((string) $r["created_at"])),
+            // never newer than the server clock (a wrong laptop date can save a future time)
+            "createdAt" => date("c", min(time(), (int) strtotime((string) $r["created_at"]))),
         ], $rows),
     ]);
 } catch (Throwable $e) {

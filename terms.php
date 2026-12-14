@@ -108,6 +108,13 @@ function legal_date(array $doc): string
           destination = referrer.href;
         }
       } catch (e) { /* no usable referrer: use the Login page fallback */ }
+      // Opened in a new tab from Sign Up: close it so the filled-in form is shown again.
+      if (window.history.length === 1) {
+        window.close();
+        // Runs only if the browser did not allow the tab to close.
+        setTimeout(function () { window.location.replace(destination); }, 300);
+        return;
+      }
       window.location.replace(destination);
     });
   </script>

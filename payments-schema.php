@@ -131,4 +131,7 @@ function paymentRequestsForMessages(AppDatabase $db, array $messageRows, bool $f
     return $out;
 }
 
-require_once __DIR__ . '/booking-deadlines.php';   // bookingPastPaymentDeadline() (safe if booking-deadlines.php loaded this file first)
+// bookingPastPaymentDeadline() is only needed for the customer's Pay Now link. APIs that declare their own helpers
+// (sales-inbox-api.php defines out(), fail(), now() ...) set SKIP_BOOKING_DEADLINES first, because booking-deadlines.php
+// loads inquiry-common.php, which declares the same function names ("Cannot redeclare ..." = HTTP 500).
+if (!defined('SKIP_BOOKING_DEADLINES')) require_once __DIR__ . '/booking-deadlines.php';   // (safe if booking-deadlines.php loaded this file first)

@@ -82,6 +82,8 @@ function custShape(array $u): array
         "customer_photo" => custPhotoUrl($u["photo_path"] ?? ""),
         "registered_at" => (string) ($u["created_at"] ?? ""),
         "registered_label" => custDay($u["created_at"] ?? null),
+        "is_deleted" => !empty($u["deleted_at"]),
+        "deleted_label" => custDay($u["deleted_at"] ?? null),
     ];
 }
 
@@ -121,6 +123,7 @@ try {
     $customerRoleId = $roleRow ? (int) $roleRow["role_id"] : 0;
     // profile photo column (added by customer-account-api.php the first time a customer opens Settings)
     $hasPhoto = count(custRows($conn, "SHOW COLUMNS FROM users LIKE 'photo_path'")) > 0;
+    $hasDeleted = count(custRows($conn, "SHOW COLUMNS FROM users LIKE 'deleted_at'")) > 0;
 
     /* ------------------------- 2. LIST ------------------------- */
     if ($action === "list") {
@@ -158,25 +161,22 @@ try {
             $where[] = "(" . implode(" OR ", $parts) . ")";
         }
 
-        // Registration date filter
-        $registered = (string) ($_GET["registered"] ?? "all");
-        $since = null;
-        switch ($registered) {
-            case "today": $since = date("Y-m-d"); break;
-            case "7d":    $since = date("Y-m-d", strtotime("-6 days")); break;
-            case "30d":   $since = date("Y-m-d", strtotime("-29 days")); break;
-            case "month": $since = date("Y-m-01"); break;
-            case "year":  $since = date("Y-01-01"); break;
-        }
-        if ($since !== null) {
-            $where[] = "u.created_at >= ?";
+        // Account status filter: all | active | inactive | deleted
+        $status = (string) ($_GET["status"] ?? "all");
+        if ($status === "active" || $status === "inactive") {
+            $where[] = "u.account_status = ?";
             $types .= "s";
-            $args[] = $since . " 00:00:00";
+            $args[] = $status === "active" ? "Active" : "Inactive";
+            if ($hasDeleted) {
+                $where[] = "u.deleted_at IS NULL";
+            }
+        } elseif ($status === "deleted") {
+            $where[] = $hasDeleted ? "u.deleted_at IS NOT NULL" : "1 = 0";
         }
 
         $rows = custRows(
             $conn,
-            "SELECT u.user_id, u.full_name, u.username, u.email, u.phone, u.account_status AS status, u.created_at" . ($hasPhoto ? ", u.photo_path" : "") . "
+            "SELECT u.user_id, u.full_name, u.username, u.email, u.phone, u.account_status AS status, u.created_at" . ($hasPhoto ? ", u.photo_path" : "") . ($hasDeleted ? ", u.deleted_at" : "") . "
              FROM users AS u
              WHERE " . implode(" AND ", $where) . "
              ORDER BY u.created_at ASC, u.user_id ASC",
@@ -197,7 +197,7 @@ try {
     $user = $customerRoleId > 0
         ? (custRows(
             $conn,
-            "SELECT user_id, full_name, username, email, phone, account_status AS status, created_at" . ($hasPhoto ? ", photo_path" : "") . "
+            "SELECT user_id, full_name, username, email, phone, account_status AS status, created_at" . ($hasPhoto ? ", photo_path" : "") . ($hasDeleted ? ", deleted_at" : "") . "
              FROM users WHERE user_id = ? AND role_id = ? LIMIT 1",
             "ii",
             [$customerId, $customerRoleId]
@@ -211,10 +211,12 @@ try {
     $leadRows = custSafeRows($conn, "inquiries", "SELECT * FROM leads WHERE customer_id = ? ORDER BY created_at DESC", "i", [$customerId]);
     $inquiries = [];
     $leadIds = [];
+    $eventNames = [];   // lead id => event name (blank for Pickup / Delivery)
     foreach ($leadRows as $r) {
         $lid = (int) ($r["lead_id"] ?? $r["id"] ?? 0);
         if ($lid) {
             $leadIds[] = $lid;
+            $eventNames[$lid] = (string) ($r["event_name"] ?? "");
         }
         $inquiries[] = [
             "inquiry_ref" => !empty($r["inquiry_ref"]) ? (string) $r["inquiry_ref"] : "INQ-" . str_pad((string) $lid, 4, "0", STR_PAD_LEFT),
@@ -232,7 +234,9 @@ try {
     $bkTypes = "i";
     $bkArgs = [$customerId];
     if ($leadIds) {
-        $bkSql .= " OR inquiry_id IN (" . implode(",", array_fill(0, count($leadIds), "?")) . ")";
+        // the bookings table may link to the inquiry as lead_id or inquiry_id
+        $leadColumn = custRows($conn, "SHOW COLUMNS FROM bookings LIKE 'lead_id'") ? "lead_id" : "inquiry_id";
+        $bkSql .= " OR $leadColumn IN (" . implode(",", array_fill(0, count($leadIds), "?")) . ")";
         $bkTypes .= str_repeat("i", count($leadIds));
         $bkArgs = array_merge($bkArgs, $leadIds);
     }
@@ -241,10 +245,15 @@ try {
     $payments = [];
     foreach (custSafeRows($conn, "bookings", $bkSql, $bkTypes, $bkArgs) as $r) {
         $paid = (float) ($r["amount_paid"] ?? 0);
-        $ref = !empty($r["booking_ref"]) ? (string) $r["booking_ref"] : "BK-" . str_pad((string) ($r["booking_id"] ?? 0), 4, "0", STR_PAD_LEFT);
+        $ref = !empty($r["booking_reference"] ?? $r["booking_ref"] ?? "") ? (string) ($r["booking_reference"] ?? $r["booking_ref"]) : "BK-" . str_pad((string) ($r["booking_id"] ?? 0), 4, "0", STR_PAD_LEFT);
+        // use the booking's own title, or the event name from its inquiry
+        $title = (string) ($r["event_title"] ?? "");
+        if ($title === "") {
+            $title = $eventNames[(int) ($r["inquiry_id"] ?? $r["lead_id"] ?? 0)] ?? "";
+        }
         $bookings[] = [
             "booking_ref" => $ref,
-            "event_title" => (string) ($r["event_title"] ?? ""),
+            "event_title" => $title,
             "event_date" => (string) ($r["event_date"] ?? ""),
             "arrangement" => (string) ($r["arrangement"] ?? ""),
             "total_amount" => isset($r["quotation_amount"]) ? (float) $r["quotation_amount"] : 0.0,
@@ -257,7 +266,7 @@ try {
         if ($paid > 0) {
             $payments[] = [
                 "booking_ref" => $ref,
-                "event_title" => (string) ($r["event_title"] ?? ""),
+                "event_title" => $title,
                 "amount_paid" => $paid,
                 "payment_method" => (string) ($r["payment_method"] ?? ""),
                 "payment_reference" => (string) ($r["payment_reference"] ?? ""),
@@ -295,9 +304,11 @@ try {
         "counts" => $counts,
         "linked_records" => $linked,
         "can_delete" => false,   // read only: this page never deletes accounts
-        "deletion_note" => $linked > 0
-            ? "Account deletion disabled ($linked linked business record" . ($linked === 1 ? "" : "s") . ")"
-            : "No linked business records",
+        "deletion_note" => !empty($user["deleted_at"])
+            ? "Account deleted on " . custDay($user["deleted_at"])
+            : ($linked > 0
+                ? "Account deletion disabled ($linked linked business record" . ($linked === 1 ? "" : "s") . ")"
+                : "No linked business records"),
         "inquiries" => $inquiries,
         "bookings" => $bookings,
         "payments" => $payments,

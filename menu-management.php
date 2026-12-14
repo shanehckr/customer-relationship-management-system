@@ -30,15 +30,9 @@ header("Content-Type: application/json; charset=utf-8");
 header("Cache-Control: no-store");
 
 const MENU_CATEGORIES = [
-    "Solo Orders",
-    "Chicken Wings",
-    "Chicken Inasal",
-    "Fried Chicken with Rice",
-    "Best Sellers",
-    "Silog Meals",
+    "Lechon",
     "Bilao",
-    "Party Trays",
-    "Lechon"
+    "Party Trays"
 ];
 const MENU_UPLOAD_DIR = __DIR__ . "/uploads/menu/";
 const MENU_UPLOAD_URL = "uploads/menu/";
@@ -376,7 +370,7 @@ try {
             if ($arrangement === "" || preg_match('/pickup|delivery/i', $arrangement)) {
                 $categories = MENU_CATEGORIES;
             } elseif (preg_match('/buffet|catering|on[_ -]?site/i', $arrangement)) {
-                $categories = ["Bilao", "Party Trays", "Lechon"];
+                $categories = ["Lechon", "Bilao", "Party Trays"];
             } else {
                 respond(400, ["success" => false, "message" => "Choose a valid service arrangement."]);
             }
@@ -390,8 +384,7 @@ try {
                    AND LOWER(category) NOT LIKE '%unli%'
                    AND LOWER(item_name) NOT LIKE '%unli rice%'
                    AND LOWER(item_name) NOT LIKE '%unli soup%'
-                 ORDER BY FIELD(category, 'Solo Orders', 'Chicken Wings', 'Chicken Inasal',
-                     'Fried Chicken with Rice', 'Best Sellers', 'Silog Meals', 'Bilao', 'Party Trays', 'Lechon'),
+                 ORDER BY FIELD(category, 'Lechon', 'Bilao', 'Party Trays'),
                      menu_item_id ASC"
             );
             $types = str_repeat("s", count($categories));
@@ -403,8 +396,7 @@ try {
                 "SELECT menu_item_id, item_name, category, display_price, serving_specs, photo_path, status
                  FROM menu_items
                  WHERE status = 'Active'
-                 ORDER BY FIELD(category, 'Solo Orders', 'Chicken Wings', 'Chicken Inasal',
-                     'Fried Chicken with Rice', 'Best Sellers', 'Silog Meals', 'Bilao', 'Party Trays', 'Lechon'),
+                 ORDER BY FIELD(category, 'Lechon', 'Bilao', 'Party Trays'),
                      menu_item_id ASC"
             );
             $rows = $result->fetch_all(MYSQLI_ASSOC);
@@ -433,8 +425,7 @@ try {
             "SELECT menu_item_id, item_name, category, display_price, serving_specs, photo_path, status
              FROM menu_items
              WHERE status = 'Archived'
-             ORDER BY FIELD(category, 'Solo Orders', 'Chicken Wings', 'Chicken Inasal',
-                 'Fried Chicken with Rice', 'Best Sellers', 'Silog Meals', 'Bilao', 'Party Trays', 'Lechon'),
+             ORDER BY FIELD(category, 'Lechon', 'Bilao', 'Party Trays'),
                  category ASC, menu_item_id ASC"
         );
         $rows = $result->fetch_all(MYSQLI_ASSOC);

@@ -1,7 +1,8 @@
 <?php
-/** Read-only Xendit invoice lookups shared by the CLI deadline service and xendit-api.php. */
+/** Xendit invoice lookups shared by the CLI deadline service and xendit-api.php.
+ *  Everything here only READS, except xenditExpireInvoice() which the deadline job uses to close an invoice whose deadline has passed. */
 
-function xenditInvoiceRead(string $path): array
+function xenditInvoiceRead(string $path, string $method = 'GET'): array
 {
     $configFile = __DIR__ . '/config.local.php';
     if (!is_file($configFile) || !function_exists('curl_init')) return ['ok' => false, 'code' => 0, 'data' => []];
@@ -12,19 +13,30 @@ function xenditInvoiceRead(string $path): array
 
     $ch = curl_init('https://api.xendit.co' . $path);
     curl_setopt_array($ch, [
-        CURLOPT_CUSTOMREQUEST => 'GET',
+        CURLOPT_CUSTOMREQUEST => $method,
         CURLOPT_RETURNTRANSFER => true,
         CURLOPT_CONNECTTIMEOUT => 4,
         CURLOPT_TIMEOUT => 8,
         CURLOPT_USERPWD => $secret . ':',
-        CURLOPT_HTTPHEADER => ['Accept: application/json'],
+        CURLOPT_HTTPHEADER => $method === 'GET' ? ['Accept: application/json'] : ['Accept: application/json', 'Content-Type: application/json'],
     ]);
+    if ($method !== 'GET') curl_setopt($ch, CURLOPT_POSTFIELDS, '{}');
     $response = curl_exec($ch);
     if ($response === false) { curl_close($ch); return ['ok' => false, 'code' => 0, 'data' => []]; }
     $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
     curl_close($ch);
     $data = json_decode($response, true);
     return ['ok' => $code >= 200 && $code < 300 && is_array($data), 'code' => $code, 'data' => is_array($data) ? $data : []];
+}
+
+/**
+ * Asks Xendit to expire an open invoice (used only AFTER the payment deadline has passed). Xendit refuses when the invoice was
+ * already paid, so a payment that arrives at the last moment is never lost. Callers must re-read the invoice afterwards.
+ */
+function xenditExpireInvoice(string $invoiceId): array
+{
+    if (trim($invoiceId) === '') return ['ok' => false, 'code' => 0, 'data' => []];
+    return xenditInvoiceRead('/invoices/' . rawurlencode($invoiceId) . '/expire!', 'POST');
 }
 
 /** Returns paid, unpaid_terminal, pending, not_found, or unknown; only Xendit's response can establish a terminal state. */

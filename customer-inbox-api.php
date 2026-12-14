@@ -497,6 +497,15 @@ switch ($action) {
         if (!$isPost) cibFail('POST required.', 405);
         $ticket = ownTicket($db, $customerId, $_POST['ticket_id'] ?? 0);
         if (!preg_match('/resolved|closed/i', $ticket['status'])) cibFail('This ticket is not resolved.');
+        // Message in the thread so the Customer Service staff see it in their Inbox (and the customer sees it in the history).
+        $reopenText = 'I reopened this ticket because I still need help with this concern.';
+        if ($ticketSenderIdAvailable) {
+            $db->prepare('INSERT INTO cib_ticket_messages (ticket_id, sender_type, sender_name, sender_id, message, attachments, created_at) VALUES (?,?,?,?,?,?,?)')
+               ->execute([$ticket['id'], 'customer', 'You', $customerId, $reopenText, null, cibNow()]);
+        } else {
+            $db->prepare('INSERT INTO cib_ticket_messages (ticket_id, sender_type, sender_name, message, attachments, created_at) VALUES (?,?,?,?,?,?)')
+               ->execute([$ticket['id'], 'customer', 'You', $reopenText, null, cibNow()]);
+        }
         $db->prepare("UPDATE cib_tickets SET status = 'Open', updated_at = ?, customer_read_at = ? WHERE id = ?")->execute([cibNow(), cibNow(), $ticket['id']]);
         $db->prepare('INSERT INTO cib_ticket_activity (ticket_id, action, performed_by, performed_by_role, created_at) VALUES (?,?,?,?,?)')
            ->execute([$ticket['id'], 'Ticket reopened by the customer', '', 'Customer', cibNow()]);

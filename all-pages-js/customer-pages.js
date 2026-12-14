@@ -312,6 +312,7 @@ function crmDeduplicateServingText(value) {
     /* How many guests the chosen dishes can feed: each size says "20-25 PAX" -> its top number x quantity, and the
        sizes of one dish are added together. Every dish is served to all guests, so the SMALLEST dish is the limit.
        0 = unknown (no dish with a PAX size). */
+    var MIN_CATERING_PAX = 8;   // minimum guests for catering
     var paxWarnedKey = "";
     function menuCapacity() {
       var totals = {};
@@ -336,7 +337,7 @@ function crmDeduplicateServingText(value) {
     function checkedPackage() { return ""; }
 
     /* --- menu (loaded from menu-management.php, grouped by category) --- */
-    var MENU_ORDER = ["Solo Orders", "Chicken Wings", "Chicken Inasal", "Fried Chicken with Rice", "Best Sellers", "Silog Meals", "Bilao", "Party Trays", "Lechon"];
+    var MENU_ORDER = ["Lechon", "Bilao", "Party Trays"];
     var menuLoaded = false, menuLoading = false, loadedMenuArrangement = "", menuLoadSequence = 0;
     var activeMenuCategory = "All Menu";
 
@@ -962,8 +963,11 @@ function crmDeduplicateServingText(value) {
           var paxEl = $("iwPax");
           var paxRaw = paxEl.value.trim();
           var paxNum = parseInt(paxRaw, 10);
-          if (!/^\d+$/.test(paxRaw) || paxNum < 1 || paxNum > 5000) {
+          if (!/^\d+$/.test(paxRaw) || paxNum > 5000) {
             setError("iwPax", "iwErrPax", "Enter how many guests (pax) the buffet is for.");
+            bad(paxEl);
+          } else if (paxNum < MIN_CATERING_PAX) {
+            setError("iwPax", "iwErrPax", "Our minimum for catering is " + MIN_CATERING_PAX + " pax. Please enter " + MIN_CATERING_PAX + " or more guests.");
             bad(paxEl);
           } else {
             setError("iwPax", "iwErrPax", "");
@@ -1027,7 +1031,7 @@ function crmDeduplicateServingText(value) {
       var pax = document.createElement("input");
       pax.type = "number";
       pax.name = "pax";
-      pax.min = "1";
+      pax.min = String(MIN_CATERING_PAX);
       pax.max = "5000";
       pax.step = "1";
       pax.inputMode = "numeric";
@@ -1042,6 +1046,15 @@ function crmDeduplicateServingText(value) {
       required.setAttribute("aria-hidden", "true");
       required.textContent = "*";
       paxLabel.appendChild(required);
+
+      // helper text under the input, above the error message
+      var paxHint = document.createElement("p");
+      paxHint.id = "iwPaxHint";
+      paxHint.className = "iw-callout-text";
+      paxHint.textContent = "Minimum of " + MIN_CATERING_PAX + " pax for catering.";
+      paxField.insertBefore(paxHint, paxField.querySelector("#iwErrPax"));
+      pax.setAttribute("aria-describedby", "iwPaxHint");
+
       onsiteGrid.insertBefore(paxField, $("iwSetupNotesField"));
     })();
 
@@ -2057,6 +2070,14 @@ function crmDeduplicateServingText(value) {
     return "";
   }
 
+  /* small DOM helper used by renderDetails() (the food order rows); it was only defined in another module, so it threw "make is not defined" */
+  function make(tag, className, text) {
+    var element = document.createElement(tag);
+    if (className) element.className = className;
+    if (text !== undefined) element.textContent = text;
+    return element;
+  }
+
   function parseResponse(response) {
     return response.text().then(function (body) {
       var json;
@@ -2535,7 +2556,12 @@ function crmDeduplicateServingText(value) {
           asText(first(record, ["event_time", "time"]))
         ].filter(Boolean).join(" · ");
       }
-      setText("cbEventType", first(record, ["event_type", "event_type_name", "type"]));
+      /* Only catering bookings have an event type; hide the row for Pickup / Delivery. */
+      var typeValue = asText(first(record, ["event_type", "event_type_name", "type"]));
+      var typeNode = page.querySelector("#cbEventType");
+      var typeRow = typeNode && typeNode.closest(".cb-key-value");
+      if (typeRow) typeRow.style.display = typeValue ? "" : "none";
+      setText("cbEventType", typeValue);
       var guestsOn = showsGuests(record);
       setText("cbGuests", guestsOn ? first(record, ["expected_guests", "guest_count", "guests", "number_of_guests", "pax"]) + " guests" : "");
       setRowHidden("cbGuests", "cbVenue", !guestsOn);
@@ -2702,6 +2728,13 @@ function crmDeduplicateServingText(value) {
       var text = document.createElement("p");
       text.textContent = "Please pay your remaining balance of " + money(req.amount) + (req.due_label ? " by " + req.due_label : "") + "." + (req.is_overdue ? " This payment is overdue." : "") + (req.note ? " Note from the catering team: " + req.note : "");
       body.append(title, text);
+      if (req.pay_url) {   // hint for a customer who changes her mind on the Xendit page
+        var payHint = document.createElement("small");
+        payHint.className = "cb-pay-hint";
+        payHint.style.cssText = "display:block;margin-top:4px;opacity:.75";
+        payHint.textContent = "Changed your mind? On the Xendit page, press your browser's Back button or close the page. Nothing is charged until you pay.";
+        body.append(payHint);
+      }
       banner.append(icon, body);
       if (req.pay_url) {
         var pay = document.createElement("button");
@@ -2761,12 +2794,18 @@ function crmDeduplicateServingText(value) {
         balance_review: "We received your payment, but our team needs to review it. We will contact you shortly.",
         balance_error: params.get("msg") || "We could not start that payment. Please contact the catering team."
       };
-      var banner = document.createElement("div");
-      banner.className = "cb-banner";
-      banner.setAttribute("role", "status");
-      banner.textContent = messages[result] || "";
-      page.insertBefore(banner, page.firstChild);
-      setTimeout(function () { if (banner.parentNode) banner.remove(); }, 12000);
+      var toastText = messages[result] || "";
+      var toastType = result === "balance_success" ? "success" : (result === "balance_cancelled" ? "info" : (result === "balance_pending" || result === "balance_review" ? "warning" : "error"));
+      if (window.crmToast) {
+        window.crmToast(toastText, toastType, { duration: 4500 });   // same white pop-up as My Inquiries
+      } else {   // toast.js did not load: keep the old green bar so the customer still sees the message
+        var banner = document.createElement("div");
+        banner.className = "cb-banner";
+        banner.setAttribute("role", "status");
+        banner.textContent = toastText;
+        page.insertBefore(banner, page.firstChild);
+        setTimeout(function () { if (banner.parentNode) banner.remove(); }, 12000);
+      }
       params.delete("pay");
       params.delete("msg");
       var qs = params.toString();
@@ -3610,6 +3649,7 @@ function crmDeduplicateServingText(value) {
     function cancelInquiry(record, reason) {
       var body = new FormData();
       body.set("inquiry_ref", asText(firstValue(record, ["inquiry_ref", "reference", "inquiry_reference"])));
+      body.set("inquiry_id", asText(firstValue(record, ["inquiry_id", "lead_id"])));
       body.set("csrf_token", csrfToken);
       if (reason) body.set("reason", reason);
       return fetch(API + "?action=cancel", {
@@ -3822,8 +3862,11 @@ function crmDeduplicateServingText(value) {
         });
         actions.appendChild(pay);
         addChangeButton();   // changed her mind after accepting, before paying
+        var ciPayNote = make("small", "ci-pay-hint", "Changed your mind? On the Xendit page, press your browser's Back button or close the page. Nothing is charged until you pay.");   // hint for a customer who changes her mind on the Xendit page
+        ciPayNote.style.cssText = "display:block;margin-top:8px;opacity:.75";
       }
       if (!revisionPending) quotePanel.appendChild(actions);
+      if (ciPayNote && !revisionPending) quotePanel.appendChild(ciPayNote);
 
       if (Array.isArray(quotation.history) && quotation.history.length > 1) {
         var history = make("details", "ci-quote-history");
@@ -4516,6 +4559,9 @@ function crmDeduplicateServingText(value) {
         pay.addEventListener("click", function () { window.location.href = p.pay_url; });
         payRow.append(pay);
         card.append(payRow);
+        var payHint = make("small", "cib-pay-hint", "Changed your mind? On the Xendit page, press your browser's Back button or close the page. Nothing is charged until you pay.");   // hint for a customer who changes her mind on the Xendit page
+        payHint.style.cssText = "display:block;margin-top:6px;opacity:.75";
+        card.append(payHint);
       }
       /* "View Payment Details": opens this booking in My Bookings on the Payment Details tab */
       var bookingKey = value(p, ["booking_id", "booking_ref", "event_name"]);
@@ -4584,7 +4630,8 @@ function crmDeduplicateServingText(value) {
       var row = make("div", "cib-quote-line");
       var n = Math.max(0, Math.min(5, Number(f.rating) || 0));
       row.append(make("span", "", f.rated ? "Your rating: " + Array(n + 1).join("\u2605") + Array(6 - n).join("\u2606") + " " + n + "/5" : "It only takes a minute"));
-      var go = make("button", "cib-primary", f.rated ? "View / Edit" : "Rate Now");
+      /* Submitted feedback cannot be changed, so a rated card only offers "View". */
+      var go = make("button", "cib-primary", f.rated ? "View" : "Rate Now");
       go.type = "button";
       go.addEventListener("click", function () { cibOpenFeedback(f.booking_id); });
       row.append(go);

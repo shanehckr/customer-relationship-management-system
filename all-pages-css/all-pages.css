@@ -821,7 +821,8 @@ html.dark-mode .settings-secondary-btn:focus {
 
 .status-badge.status-upcoming { background-color: #e0f2fe !important; color: #075985 !important; }
 .status-badge.status-in-progress { background-color: #dbeafe !important; color: #1e3a8a !important; }
-.status-badge.status-cancelled { background-color: #e5e7eb !important; color: #374151 !important; }
+.status-badge.status-cancelled { background-color: #fee2e2 !important; color: #991b1b !important; }
+html.dark-mode .status-badge.status-cancelled { background-color: rgba(239,68,68,.2) !important; color: #fecaca !important; }
 .status-badge.status-completed { background-color: #d1fae5 !important; color: #065f46 !important; }
 
 .type-pill {
@@ -9525,6 +9526,8 @@ html.dark-mode .sd-stat.is-warn .sd-stat-note, html.dark-mode .sd-count.is-orang
 .av-d-head .iq-detail-ref { font-size: 30px; }
 .av-d-claim { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
 .av-claim { height: 40px; padding: 0 22px; white-space: nowrap; }
+.av-d-claim-row { display: flex; align-items: center; justify-content: flex-end; gap: 12px; }
+.av-cancel { height: 40px; padding: 0 22px; white-space: nowrap; }
 .av-d-pill { display: inline-block; padding: 3px 12px; border: 1px solid var(--border-color); border-radius: 999px; font-size: 12px; font-weight: 600; color: var(--text-main); }
 .av-d-pill.is-warn { border-color: #fcd34d; background: #fef3c7; color: #b45309; }
 html.dark-mode .av-d-pill.is-warn { border-color: rgba(251, 191, 36, 0.5); background: rgba(251, 191, 36, 0.12); color: #fbbf24; }
@@ -9556,6 +9559,8 @@ html.light-mode .av-d-pax { color: #166044; }
   .av-d-grid { grid-template-columns: minmax(0, 1fr); }
   .av-d-card { padding: 20px; }
   .av-d-claim { align-items: stretch; width: 100%; }
+  .av-d-claim-row { width: 100%; }
+  .av-d-claim-row .btn { flex: 1 1 0; }
 }
 
 /* ==========================================================================
@@ -10799,20 +10804,15 @@ input.modal-input-field.qp-price { width: 120px; max-width: 120px; text-align: r
 }
 .cust-detail-id { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .cust-detail-id .iq-ref { font-size: 13px; letter-spacing: 0.4px; }
-.cust-detail-name {
-  margin: 0;
-  font-size: 28px;
-  font-weight: 800;
-  line-height: 1.15;
-  color: var(--text-main);
-  overflow-wrap: anywhere;
-}
+/* Name + status pill on one line, same as the Inquiries / Bookings detail header (.iq-detail-ref + .stage-pill) */
+.cust-detail-line { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; min-width: 0; }
+.cust-detail-line .iq-detail-ref { overflow-wrap: anywhere; }
 .cust-detail-reg { display: flex; flex-direction: column; align-items: flex-end; text-align: right; }
 .cust-detail-reg .av-d-label { margin-bottom: 4px; }
 @media (max-width: 575.98px) {
   .cust-detail-top { flex-direction: column; align-items: flex-start; }
   .card.cust-detail-head { flex-direction: column; align-items: flex-start; padding: 18px 20px; }
-  .cust-detail-name { font-size: 24px; }
+  .cust-detail-line .iq-detail-ref { font-size: 24px; }
   .cust-detail-reg { align-items: flex-start; text-align: left; }
 }
 
@@ -15982,3 +15982,12 @@ html.role-customer .ci-page .av-d-card .iq-section-title {
 .cs-block-hint { display: block; font-size: .9em; color: var(--text-muted); }
 .cs-block-go { display: inline-block; margin-top: 4px; padding: 0; }
 html.dark-mode .cs-block-title { color: #ff7875; }
+
+/* Admin / Manager inquiry card: cancellation reason spans the full width of the facts grid */
+.av-facts .av-fact-wide { grid-column: 1 / -1; }
+.av-facts .av-fact-wide .av-fact { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Feedback tab stays hidden until the booking is Completed (.cb-tab display would otherwise override [hidden]) */
+.cb-page .cb-tab[hidden] { display: none !important; }
+
+#custRegMenu { max-height: none; }

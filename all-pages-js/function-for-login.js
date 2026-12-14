@@ -10,15 +10,18 @@ document.addEventListener("DOMContentLoaded", () => {
   if (loginForm && identifierInput && passwordInput) {
     const identifierError = document.getElementById("loginIdentifierError");
     const passwordError = document.getElementById("loginPasswordError");
-    const credentialMessage = "Invalid username/email or password.";
+    // The server marks a wrong-password / locked message with data-credential="1" (its text can change).
+    const isCredentialError = () => passwordError.dataset.credential === "1";
 
     function setInlineError(input, error, message) {
+      delete error.dataset.credential;
       error.textContent = message;
       input.classList.add("is-invalid");
       input.setAttribute("aria-invalid", "true");
     }
 
     function clearInlineError(input, error) {
+      delete error.dataset.credential;
       error.textContent = "";
       input.classList.remove("is-invalid");
       input.removeAttribute("aria-invalid");
@@ -43,17 +46,17 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     identifierInput.addEventListener("blur", () => {
-      if (passwordError.textContent === credentialMessage) return;
+      if (isCredentialError()) return;
       validateIdentifier();
     });
     passwordInput.addEventListener("blur", () => {
-      if (passwordError.textContent === credentialMessage) return;
+      if (isCredentialError()) return;
       validatePassword();
     });
 
     [identifierInput, passwordInput].forEach((input) => {
       input.addEventListener("input", () => {
-        if (passwordError.textContent === credentialMessage) {
+        if (isCredentialError()) {
           clearInlineError(identifierInput, identifierError);
           clearInlineError(passwordInput, passwordError);
         } else if (input === identifierInput && input.value.trim()) {

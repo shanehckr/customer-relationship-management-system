@@ -902,3 +902,14 @@ html.light-mode.sidebar-is-collapsed .crm-sidebar .sidebar-nav:has(.nav-group.op
   height: 9px;
   padding: 0;
 }
+
+/* ==========================================================================
+   PHONE (max-width: 768px): the sidebar stays on the left as the icon rail,
+   but there is NO burger button (and so no drawer). The empty header area
+   is removed, so Home and all the other icons start at the very top.
+   ========================================================================== */
+@media (max-width: 768px) {
+  html body .crm-layout .crm-sidebar .sidebar-header { display: none !important; }
+
+  html body .crm-layout .crm-sidebar .sidebar-nav { margin-top: 0; padding-top: 10px; }
+}

@@ -122,9 +122,10 @@ if ($_SERVER["REQUEST_METHOD"] === "GET" && $action === "list") {
             : "";
 
         // Managers work only with the employee roles allowed by the existing account-management policy.
+        // Self-deleted customer accounts (deleted_at is set) are not listed here. Their row stays in the database.
         $whereClause = $isAdminSession
-            ? ""
-            : "WHERE r.role_name IN ('Manager', 'Sales Staff', 'Customer Service Staff')";
+            ? "WHERE u.deleted_at IS NULL"
+            : "WHERE u.deleted_at IS NULL AND r.role_name IN ('Manager', 'Sales Staff', 'Customer Service Staff')";
 
         $result = $conn->query(
             "SELECT

@@ -3,6 +3,12 @@
      The cards and the detail view are built by crmInitCustomers() in pages.js from customers-api.php. -->
 <main class="iq-page p-3 p-md-4" id="customersPage" data-api="customers-api.php">
 
+    <style>
+        #custStatusMenu { max-height: none; }
+        #custStatusMenu .custom-dropdown-item::before { content: "\2713"; display: inline-block; width: 1.5em; visibility: hidden; }
+        #custStatusMenu [aria-selected]::before { visibility: visible; }
+    </style>
+
     <!-- ============ LIST VIEW ============ -->
     <section id="custListView">
         <h2 class="fw-bold text-uppercase mb-4">Customers</h2>
@@ -15,20 +21,21 @@
             </div>
 
             <div class="d-flex flex-wrap flex-sm-nowrap gap-3">
-            <div class="dropdown staff-filter-dropdown">
-                <button class="btn custom-dropdown-toggle d-flex align-items-center justify-content-between gap-3 px-3 w-100"
-                    type="button" data-bs-toggle="dropdown" aria-expanded="false">
-                    <span id="custRegLabel" data-default-label="All Registered Customers">All Registered Customers</span>
-                    <i class="bi bi-chevron-down" aria-hidden="true"></i>
-                </button>
-                <ul class="dropdown-menu custom-dropdown-menu" id="custRegMenu">
-                    <li><a class="dropdown-item custom-dropdown-item py-2 px-3" href="#" data-value="all" aria-selected="true">All Registered Customers</a></li>
-                    <li><a class="dropdown-item custom-dropdown-item py-2 px-3" href="#" data-value="today">Today</a></li>
-                    <li><a class="dropdown-item custom-dropdown-item py-2 px-3" href="#" data-value="7d">Last 7 Days</a></li>
-                    <li><a class="dropdown-item custom-dropdown-item py-2 px-3" href="#" data-value="30d">Last 30 Days</a></li>
-                    <li><a class="dropdown-item custom-dropdown-item py-2 px-3" href="#" data-value="month">This Month</a></li>
-                    <li><a class="dropdown-item custom-dropdown-item py-2 px-3" href="#" data-value="year">This Year</a></li>
-                </ul>
+            <div>
+               
+                <div class="dropdown staff-filter-dropdown">
+                    <button class="btn custom-dropdown-toggle d-flex align-items-center justify-content-between gap-3 px-3 w-100"
+                        type="button" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Account Status">
+                        <span id="custStatusLabel" data-default-label="All Statuses">All Statuses</span>
+                        <i class="bi bi-chevron-down" aria-hidden="true"></i>
+                    </button>
+                    <ul class="dropdown-menu custom-dropdown-menu" id="custStatusMenu">
+                        <li><a class="dropdown-item custom-dropdown-item py-2 px-3" href="#" data-value="all" aria-selected="true">All Statuses</a></li>
+                        <li><a class="dropdown-item custom-dropdown-item py-2 px-3" href="#" data-value="active">Active</a></li>
+                        <li><a class="dropdown-item custom-dropdown-item py-2 px-3" href="#" data-value="inactive">Inactive</a></li>
+                        <li><a class="dropdown-item custom-dropdown-item py-2 px-3" href="#" data-value="deleted">Deleted</a></li>
+                    </ul>
+                </div>
             </div>
             </div>
         </div>

@@ -236,7 +236,7 @@ const CRM_DEAL_STAGES = [
 
 // Conversation status colours: shared by the Sales Staff inbox and the Admin / Manager inbox.
 function crmConversationStatusClass(s) {
-  return /closed|cancel/i.test(s) ? "crm-status-gray" : /resolved|confirmed/i.test(s) ? "crm-status-green" : "crm-status-blue";
+  return /cancel/i.test(s) ? "crm-status-red" : /closed/i.test(s) ? "crm-status-gray" : /resolved|confirmed/i.test(s) ? "crm-status-green" : "crm-status-blue";
 }
 
 const CRM_STAGE_CLASS = {
@@ -249,7 +249,7 @@ const CRM_STAGE_CLASS = {
   confirmed: "crm-status-green",
   completed: "crm-status-green-strong",
   declined: "crm-status-red",
-  cancelled: "crm-status-gray",
+  cancelled: "crm-status-red",
   sent: "crm-status-amber",
   accepted: "crm-status-green",
   approved: "crm-status-green",
@@ -334,7 +334,7 @@ function crmDashboardBadge(value, type) {
     "setting up": "crm-status-blue-strong",
     confirmed: "crm-status-green",
     completed: "crm-status-green-strong",
-    cancelled: "crm-status-gray",
+    cancelled: "crm-status-red",
     declined: "crm-status-red",
     withdrawn: "crm-status-gray",
     sent: "crm-status-amber",
@@ -575,10 +575,10 @@ function crmRenderSalesDashboard(root, data) {
 // ---------- Admin / Manager dashboard (cards, 3 charts, 3 recent lists) ----------
 // ONE chart palette for every dashboard + report (same meaning = same color). Change a color HERE only.
 // Status chart colors follow the shared semantics: blue active, green successful, amber pending,
-// red failed, gray cancelled. Shade variants distinguish sequential states without changing meaning.
+// red failed or cancelled. Shade variants distinguish sequential states without changing meaning.
 const CRM_PALETTE = { green: "#2bb673", greenStrong: "#15803d", blue: "#3b82f6", blueStrong: "#2563eb", blueLight: "#0ea5e9", blueDeep: "#1d4ed8", amber: "#f59e0b", amberStrong: "#d97706", amberLight: "#ca8a04", orange: "#f97316", yellow: "#eab308", red: "#ef4444", teal: "#14b8a6", purple: "#8b5cf6", grey: "#64748b", slate: "#64748b" };
 // Dashboards keep "New Inquiry" (= available inquiries not yet claimed by sales staff) and add "Confirmed".
-const CRM_OPS_INQUIRY = [["In Progress", CRM_PALETTE.blue], ["Confirmed", CRM_PALETTE.green], ["Cancelled", CRM_PALETTE.grey]];
+const CRM_OPS_INQUIRY = [["In Progress", CRM_PALETTE.blue], ["Confirmed", CRM_PALETTE.green], ["Cancelled", CRM_PALETTE.red]];
 // Count for one approved inquiry status; retain the legacy Completed alias for older dashboard payloads.
 function crmInquiryStageCount(src, label) {
   const s = src || {};
@@ -587,9 +587,9 @@ function crmInquiryStageCount(src, label) {
   if (n) return n;
   return label === "Confirmed" ? Number(s["Completed"]) || 0 : 0;
 }
-const CRM_OPS_BOOKING = [["Confirmed", CRM_PALETTE.green], ["Preparing", CRM_PALETTE.blue], ["Ready for Pickup", CRM_PALETTE.amberStrong], ["Out for Delivery", CRM_PALETTE.blueLight], ["On the Way", CRM_PALETTE.blueDeep], ["Setting Up", CRM_PALETTE.blueStrong], ["Completed", CRM_PALETTE.greenStrong], ["Cancelled", CRM_PALETTE.grey]];
+const CRM_OPS_BOOKING = [["Confirmed", CRM_PALETTE.green], ["Preparing", CRM_PALETTE.blue], ["Ready for Pickup", CRM_PALETTE.amberStrong], ["Out for Delivery", CRM_PALETTE.blueLight], ["On the Way", CRM_PALETTE.blueDeep], ["Setting Up", CRM_PALETTE.blueStrong], ["Completed", CRM_PALETTE.greenStrong], ["Cancelled", CRM_PALETTE.red]];
 const CRM_OPS_TICKET = [["Open", CRM_PALETTE.blue], ["In Progress", CRM_PALETTE.blueLight], ["Pending", CRM_PALETTE.amber], ["Resolved", CRM_PALETTE.green]];
-const CRM_OPS_STATUS_CLASS = { "in progress": "crm-status-blue", preparing: "crm-status-blue", "ready for pickup": "crm-status-amber-strong", "out for delivery": "crm-status-blue-light", "on the way": "crm-status-blue-deep", "setting up": "crm-status-blue-strong", confirmed: "crm-status-green", completed: "crm-status-green-strong", served: "crm-status-green-strong", cancelled: "crm-status-gray", declined: "crm-status-red", "new inquiry": "crm-status-amber-light", open: "crm-status-blue", waiting: "crm-status-amber", pending: "crm-status-amber", resolved: "crm-status-green", closed: "crm-status-gray" };
+const CRM_OPS_STATUS_CLASS = { "in progress": "crm-status-blue", preparing: "crm-status-blue", "ready for pickup": "crm-status-amber-strong", "out for delivery": "crm-status-blue-light", "on the way": "crm-status-blue-deep", "setting up": "crm-status-blue-strong", confirmed: "crm-status-green", completed: "crm-status-green-strong", served: "crm-status-green-strong", cancelled: "crm-status-red", declined: "crm-status-red", "new inquiry": "crm-status-amber-light", open: "crm-status-blue", waiting: "crm-status-amber", pending: "crm-status-amber", resolved: "crm-status-green", closed: "crm-status-gray" };
 const CRM_OPS_PRIORITY_CLASS = { urgent: "stage-loss", high: "stage-proposal", medium: "stage-qualified", low: "stage-new" };
 
 // Bar chart reusing the Sales dashboard grid / axis; every bar can carry its own colour and be clicked to filter.
@@ -730,7 +730,7 @@ const DASH_PAGES = { inbox: "inbox", calendar: "admin-manager-sales-calendar.htm
 const DASH_BOOKING_COLORS = [["Confirmed", CRM_PALETTE.green], ["Preparing", CRM_PALETTE.blue], ["Ready for Pickup", CRM_PALETTE.amberStrong], ["Out for Delivery", CRM_PALETTE.blueLight], ["On the Way", CRM_PALETTE.blueDeep], ["Setting Up", CRM_PALETTE.blueStrong], ["Completed", CRM_PALETTE.greenStrong]];
 // The 3 booking services shown in the Admin "Bookings by Service" donut (bright colours so every dot is visible in dark and light mode)
 const DASH_SERVICE_COLORS = [["Customer Pickup", CRM_PALETTE.amber], ["Food Delivery", CRM_PALETTE.green], ["On-site Catering", CRM_PALETTE.blue]];
-const DASH_BOOKING_CLASS = { confirmed: "crm-status-green", preparing: "crm-status-blue", "ready for pickup": "crm-status-amber-strong", "out for delivery": "crm-status-blue-light", "on the way": "crm-status-blue-deep", "setting up": "crm-status-blue-strong", completed: "crm-status-green-strong", cancelled: "crm-status-gray" };
+const DASH_BOOKING_CLASS = { confirmed: "crm-status-green", preparing: "crm-status-blue", "ready for pickup": "crm-status-amber-strong", "out for delivery": "crm-status-blue-light", "on the way": "crm-status-blue-deep", "setting up": "crm-status-blue-strong", completed: "crm-status-green-strong", cancelled: "crm-status-red" };
 const DASH_SUB = {
   admin: (n) => "Welcome back" + (n ? ", " + n.split(" ")[0] : "") + ". Here is the current view across the business.",
   manager: (n) => "Welcome back" + (n ? ", " + n.split(" ")[0] : "") + ". Catering operations and sales activity at a glance.",
@@ -1359,6 +1359,9 @@ function crmInquiryCardHTML(record, canDelete, index, canReassign) {
   const badgeStage = /^(confirmed|declined|cancelled)$/i.test(f.generalStatus) ? f.generalStatus : f.stage;
   const stageClass = CRM_STAGE_CLASS[badgeStage.toLowerCase()] || "stage-new";
   const refAttr = crmEscape(f.ref);
+  // A cancelled / declined inquiry cannot be reassigned; its cancellation reason is shown instead.
+  const isClosed = /^(declined|cancelled)$/i.test(f.generalStatus);
+  const closedWhy = isClosed ? crmInquiryPick(record, ["decline_reason", "cancel_reason", "cancellation_note", "closed_note"]) : "";
   const inqLocation = f.address.full || "—";
 
   return (
@@ -1382,12 +1385,13 @@ function crmInquiryCardHTML(record, canDelete, index, canReassign) {
         '<div><span class="stat-label">Service Arrangement</span><span class="av-fact">' + crmEscape(f.arrangement) + "</span></div>" +
         '<div><span class="stat-label">' + crmEscape(f.locationLabel) + '</span><span class="av-fact" title="' + crmEscape(inqLocation) + '">' + crmEscape(inqLocation) + "</span></div>" +
         '<div><span class="stat-label">Assigned Staff</span><span class="av-fact">' + crmEscape(f.staff) + "</span></div>" +
+        (closedWhy ? '<div class="av-fact-wide"><span class="stat-label">Cancellation Reason</span><span class="av-fact" title="' + crmEscape(closedWhy) + '">' + crmEscape(closedWhy) + "</span></div>" : "") +
       "</div>" +
       '<div class="iq-actions">' +
         (canDelete
           ? '<button type="button" class="action-btn-delete iq-delete" data-iq-action="delete" aria-label="Delete inquiry ' + refAttr + '"><i class="bi bi-trash3-fill" aria-hidden="true"></i></button>'
           : "") +
-        (canReassign
+        (canReassign && !isClosed
           ? '<button type="button" class="btn modal-btn-cancel iq-reassign" data-iq-action="reassign"><i class="bi bi-arrow-left-right" aria-hidden="true"></i>Reassign</button>'
           : "") +
         '<button type="button" class="btn modal-btn-save iq-view" data-iq-action="view">View Details</button>' +
@@ -1572,7 +1576,7 @@ function crmInitManagerInquiries(root) {
     if (button.dataset.iqAction === "view") {
       document.dispatchEvent(new CustomEvent("crm:view-inquiry", { detail: { ref, card } }));
       showDetail(index);
-    } else if (button.dataset.iqAction === "reassign" && canReassign) {
+    } else if (button.dataset.iqAction === "reassign" && canReassign && !/^(declined|cancelled)$/i.test(crmInquiryFields(records[index]).generalStatus)) {
       openReassign(index);
     } else if (button.dataset.iqAction === "delete" && canDelete) {
       pendingDelete = index;
@@ -1903,7 +1907,6 @@ function crmAvDetailHTML(record, mine) {
     '<section class="card iq-detail-card av-d-card">' +
       '<div class="av-d-card-head"><h3 class="iq-section-title">Inquiry Information</h3></div>' +
       '<div class="av-d-grid">' +
-        field("Inquiry ID", dash(f.ref), "is-green") +
         field("Date Submitted", crmEscape(crmAvDateTime(pick(["submitted_at", "created_at"])))) +
         field("Current Stage", crmEscape(f.stage), "is-green") +
         field("Assignment Status", crmEscape(assignment)) +
@@ -1914,7 +1917,7 @@ function crmAvDetailHTML(record, mine) {
       '<ul class="av-d-menu">' + menu + "</ul>" +
     "</section>" +
     // Claim sits at the bottom so the staff reads every detail above before claiming
-    '<div class="av-d-claim"><button type="button" class="btn modal-btn-save av-claim" data-av-action="claim">Claim Inquiry</button><span class="av-claim-msg" id="avClaimMsg" role="status" hidden></span></div>'
+    '<div class="av-d-claim"><div class="av-d-claim-row"><button type="button" class="btn modal-btn-danger av-cancel" data-av-action="cancel-inquiry">Cancel</button><button type="button" class="btn modal-btn-save av-claim" data-av-action="claim">Claim Inquiry</button></div><span class="av-claim-msg" id="avClaimMsg" role="status" hidden></span></div>'
   );
 }
 // Details screen of an assigned inquiry (Sales Staff > My Inquiries). Everything is read from the API record:
@@ -1958,7 +1961,6 @@ function crmAvMineDetailHTML(record) {
   // A. Inquiry Information
   const secA = card("A", "Inquiry Information", '<span class="stage-pill ' + stageClass + '" data-av-stage-pill>' + crmEscape(badgeStage) + "</span>",
     '<div class="av-d-grid av-d-grid-3">' +
-      field("Inquiry ID", dash(f.ref), "is-green") +
       field("Date Submitted", crmEscape(crmInquiryDate(pick(["submitted_at", "created_at"])) || "—")) +
       field("Inquiry Status", crmEscape(f.generalStatus)) +
       field("Detailed Progress", '<span data-av-stage-text>' + crmEscape(f.stage) + "</span>") +
@@ -2040,7 +2042,7 @@ function crmAvMineDetailHTML(record) {
   const qHistoryRaw = Array.isArray(q.history) ? q.history : Array.isArray(record.quotation_history) ? record.quotation_history : [];
   const qHistory = qHistoryRaw.map((h) => Object.assign({}, h, { status: h.status === "Declined" ? (isQuoteChangeRequest ? "Changes requested" : "Cancelled") : h.status }));
   const hasQuote = !!(qRef || qVersion || qStatus || qAmountRaw);
-  const qStatusClass = /accepted|approved/i.test(qStatus) ? "crm-status-green" : /sent|change|pending/i.test(qStatus) ? "crm-status-amber" : /declin|cancel|reject|expire/i.test(qStatus) ? "crm-status-gray" : "crm-status-blue";
+  const qStatusClass = /accepted|approved/i.test(qStatus) ? "crm-status-green" : /sent|change|pending/i.test(qStatus) ? "crm-status-amber" : /declin|cancel|reject/i.test(qStatus) ? "crm-status-red" : /expire/i.test(qStatus) ? "crm-status-gray" : "crm-status-blue";
   const history = qHistory.map((h) =>
     '<div class="av-d-version"><div><strong>' + crmEscape(["v" + String(crmInquiryPick(h, ["version"])).replace(/^v/i, ""), crmInquiryPick(h, ["status"]), crmInquiryPick(h, ["recipient", "customer"])].filter((x) => x && x !== "v").join(" · ")) + "</strong>" +
     (crmInquiryPick(h, ["prepared_by"]) ? "<span>Prepared by " + crmEscape(crmInquiryPick(h, ["prepared_by"])) + "</span>" : "") + "</div>" +
@@ -2051,7 +2053,12 @@ function crmAvMineDetailHTML(record) {
   const previewButton = '<button type="button" class="btn csi-outline-btn av-d-btn" data-av-action="quotation-preview">Preview Quotation</button>';
   const sendButton = '<button type="button" class="btn modal-btn-save av-d-btn" data-av-action="quotation-send">Send Quotation</button>';
   const reviseButton = '<button type="button" class="btn modal-btn-save av-d-btn" data-av-action="quotation-revise">Prepare Revised Version</button>';
-  const quoteBtns = '<div class="av-d-actions">' + ({
+  // Cancel Inquiry sits next to the quotation buttons. Shown while the inquiry is open and has no booking,
+  // including after the quotation was sent. Hidden once the customer accepted the quotation.
+  const hasBooking = !!(crmInquiryPick(record.booking && typeof record.booking === "object" ? record.booking : {}, ["reference", "booking_ref", "ref"]) || pick(["booking_ref", "booking_reference", "linked_booking"]));
+  const canCancel = !hasBooking && !/declin|cancel|confirm|complet/i.test(f.generalStatus + " " + f.stage) && !/accepted|approved/i.test(String(qStatusRaw));
+  const cancelBtn = canCancel ? '<button type="button" class="btn modal-btn-danger av-d-btn av-cancel" data-av-action="cancel-inquiry">Cancel Inquiry</button>' : "";
+  const quoteBtns = '<div class="av-d-actions"><span class="av-claim-msg" id="avClaimMsg" role="status" style="flex:0 0 100%;text-align:right" hidden></span>' + cancelBtn + ({
     none: prepareButton,
     draft: editButton + previewButton + sendButton,
     revisedDraft: editButton + previewButton + sendButton,
@@ -2271,6 +2278,49 @@ function crmInitSalesAvailable(root) {
       return;
     }
     if (event.target.closest('[data-iq-action="back"]')) return showList();
+    const cancelInq = event.target.closest('[data-av-action="cancel-inquiry"]');
+    if (cancelInq) {
+      const record = records[openIndex];
+      if (!record) return;
+      const ref = crmInquiryFields(record).ref;
+      const msg = $("#avClaimMsg");
+      const askReason = window.crmAskReason || ((o) => Promise.resolve(window.prompt(o.message || "Reason") || null));
+      askReason({
+        title: "Cancel this inquiry?",
+        message: "Inquiry " + ref + " will be cancelled" + (mine ? "" : " and removed from Available Inquiries") + ". The customer will see the reason below.",
+        placeholder: "e.g. We are fully booked on that date.",
+        confirmText: "Cancel inquiry"
+      }).then((reason) => {
+        if (!reason) return null;
+        const form = new FormData();
+        form.append("inquiry_ref", ref);
+        form.append("reason", reason);
+        const url = (root.dataset.claimApi || root.dataset.api || "").replace(/action=[^&]*/, "action=cancel");
+        cancelInq.disabled = true;
+        return fetch(url, { method: "POST", credentials: "same-origin", headers: { Accept: "application/json" }, body: form })
+          .then((response) => response.json().then((data) => ({ response, data })))
+          .then(({ response, data }) => {
+            if (!response.ok || !data || data.success === false) throw new Error((data && data.message) || "Unable to cancel this inquiry.");
+            if (mine) {
+              // My Inquiries: the inquiry stays in the list, now shown as Cancelled with the reason
+              Object.assign(record, { stage: "Cancelled", inquiry_status: "Cancelled", workflow_label: "Cancelled", decline_reason: reason });
+              detailView.innerHTML = crmAvDetailHTML(record, mine);
+              render(records);
+            } else {
+              records.splice(openIndex, 1);
+              openIndex = -1;
+              showList();
+              render(records);
+            }
+            if (window.crmToast) window.crmToast("Inquiry Cancelled", "success");
+            document.dispatchEvent(new CustomEvent("crm:cancel-inquiry", { detail: { ref } }));
+          });
+      }).catch((error) => {
+        cancelInq.disabled = false;
+        if (msg) { msg.textContent = error.message || "Unable to cancel this inquiry."; msg.hidden = false; }
+      });
+      return;
+    }
     const claim = event.target.closest('[data-av-action="claim"]');
     if (claim) {
       const record = records[openIndex];
@@ -2389,7 +2439,7 @@ function crmBookingStatusClass(status) {
   if (s === "out for delivery") return "crm-status-blue-light";
   if (s === "on the way") return "crm-status-blue-deep";
   if (s === "setting up") return "crm-status-blue-strong";
-  if (s === "cancelled" || s === "canceled") return "crm-status-gray";
+  if (s === "cancelled" || s === "canceled") return "crm-status-red";
   return "crm-status-gray";
 }
 
@@ -2403,7 +2453,8 @@ function crmBookingPaymentClass(payment) {
 function crmPaymentRequestStatusClass(status) {
   const value = String(status || "").toLowerCase();
   if (/^(paid|complete|completed|verified)$/.test(value)) return "crm-status-green";
-  if (/cancel|expire|closed/.test(value)) return "crm-status-gray";
+  if (/cancel/.test(value)) return "crm-status-red";
+  if (/expire|closed/.test(value)) return "crm-status-gray";
   if (/fail|error|reject/.test(value)) return "crm-status-red";
   if (/overdue|unpaid/.test(value)) return "crm-status-amber-light";
   if (/partial|deposit/.test(value)) return "crm-status-amber-strong";
@@ -2532,7 +2583,7 @@ function crmBookingCardHTML(record, index) {
         '<div><span class="stat-label">Quotation</span><span class="iq-fact-value is-green">' + crmEscape(f.total) + "</span></div>" +
         '<div><span class="stat-label">Payment</span><span class="iq-fact-pill"><span class="ticket-badge ' + crmBookingPaymentClass(f.payment) + '">' + crmEscape(f.payment) + "</span></span></div>" +
       "</div>" +
-      '<div class="iq-event"><span class="stat-label">Event Title</span><span class="iq-fact-value">' + crmEscape(f.title) + "</span></div>" +
+      (f.hasPax ? '<div class="iq-event"><span class="stat-label">Event Title</span><span class="iq-fact-value">' + crmEscape(f.title) + "</span></div>" : "") +   // only catering bookings have an event title
       crmBookingCardRatingHTML(record, f.status) +
       '<div class="iq-actions bk-actions">' +
         '<div class="bk-staff"><span class="stat-label">Staff</span><span class="iq-fact-value">' + crmEscape(f.staff) + "</span></div>" +
@@ -2706,7 +2757,7 @@ function crmBookingDetailHTML(record, showStaff) {
     '<div class="iq-detail-col">' +
       '<section class="card iq-detail-card">' + head("Event Details") +
         '<div class="tk-contact-grid">' +
-          field("Event Name", value(f.title)) +
+          (f.hasPax ? field("Event Name", value(f.title)) : "") +   // only catering bookings have an event name
           field("Schedule", value(f.eventDateTime)) +
           (f.hasPax ? field("Expected Guests", '<span class="iq-value is-green">' + dash(guests) + "</span>") : "") +
           field("Service Arrangement", value(f.arrangement)) +
@@ -2946,7 +2997,7 @@ function crmInitManagerBookings(root) {
         '<section class="card iq-detail-card">' + kit.head("Booking") +
           '<div class="tk-contact-grid">' +
             kit.field("Customer", kit.value(f.customer)) +
-            kit.field("Event Name", kit.value(f.title)) +
+            (f.hasPax ? kit.field("Event Name", kit.value(f.title)) : "") +
             kit.field("Event Date", kit.value(f.eventDate)) +
             (f.eventTime ? kit.field(f.timeLabel, kit.value(f.eventTime)) : "") +
             (hideStaffCard ? "" : kit.field("Assigned Staff", kit.value(f.staff))) +
@@ -3166,14 +3217,14 @@ function crmInitManagerBookings(root) {
         title: "Send payment request?",
         details: [
           ["Customer", bf.customer],
-          ["Event", bf.title],
+          ...(bf.hasPax ? [["Event", bf.title]] : []),   // only catering bookings have an event name
           ["Event date", bf.eventDateTime],
           ["Pay by", crmDeadlineLabel(dueValue, dueTime || "23:59")],
           ["Amount to request", bf.balance, true]
         ],
         note: "Please check that everything is correct. The customer gets this in their inbox **right away** with a **Pay Now** button.",
         warning: "If it is not paid by the deadline, the booking is **cancelled automatically** and the deposit is **non-refundable**.",
-        message: "Customer: " + bf.customer + "\nEvent: " + bf.title + "\nEvent date: " + bf.eventDateTime + "\nPay by: " + crmDeadlineLabel(dueValue, dueTime || "23:59") + "\nAmount to request: " + bf.balance,   // plain-text fallback if Bootstrap is missing
+        message: "Customer: " + bf.customer + "\n" + (bf.hasPax ? "Event: " + bf.title + "\n" : "") + "Event date: " + bf.eventDateTime + "\nPay by: " + crmDeadlineLabel(dueValue, dueTime || "23:59") + "\nAmount to request: " + bf.balance,   // plain-text fallback if Bootstrap is missing
         confirmText: "Send request"
       }).then((ok) => {
         if (!ok) return;
@@ -3198,12 +3249,12 @@ function crmInitManagerBookings(root) {
         title: "Cancel this payment request?",
         details: [
           ["Customer", bf.customer],
-          ["Event", bf.title],
+          ...(bf.hasPax ? [["Event", bf.title]] : []),
           ["Pay by", pr.due_label || "—"],
           ["Amount requested", amount, true]
         ],
         note: "Are you sure you want to cancel this full payment request? The **Pay Now** button for it will be removed. You can send a new request afterwards.",
-        message: "Are you sure you want to cancel this full payment request?\nCustomer: " + bf.customer + "\nEvent: " + bf.title + "\nAmount requested: " + amount,   // plain-text fallback if Bootstrap is missing
+        message: "Are you sure you want to cancel this full payment request?\nCustomer: " + bf.customer + "\n" + (bf.hasPax ? "Event: " + bf.title + "\n" : "") + "Amount requested: " + amount,   // plain-text fallback if Bootstrap is missing
         cancelText: "Keep request",
         confirmText: "Yes, cancel request",
         danger: true
@@ -4575,7 +4626,7 @@ function crmCalBookingHTML(ev) {
     '<div class="iq-detail-col">' +
       '<section class="card iq-detail-card">' + head("Event Details") +
         '<div class="tk-contact-grid">' +
-          field("Event Name", value(ev.title)) +
+          (ev.hasPax ? field("Event Name", value(ev.title)) : "") +   // only on-site catering bookings have an event name
           field("Event Date", value(d ? ev.iso : "")) +
           field("Event Time", value(crmCalTimeRange(ev))) +
           (ev.hasPax ? field("Guest Count (PAX)", value(ev.guests ? ev.guests + " Guests" : "")) : "") +
@@ -7060,7 +7111,7 @@ const CRM_REPORT_COLORS = {
   'completed': CRM_PALETTE.greenStrong,
   'served': CRM_PALETTE.greenStrong,
   'declined': CRM_PALETTE.red,
-  'cancelled': CRM_PALETTE.grey,
+  'cancelled': CRM_PALETTE.red,
   'withdrawn': CRM_PALETTE.grey,
   // customer service: status
   'open': CRM_PALETTE.blue,
@@ -7122,7 +7173,7 @@ function crmHChartHTML(items) {
   '<div class="rp-haxis">' + ticks.map(t => '<span>' + t + '</span>').join('') + '</div>';
 }
 
-const CRM_ACTIVITY_COLORS = { 'upcoming': CRM_PALETTE.blue, 'in progress': CRM_PALETTE.blueStrong, 'completed': CRM_PALETTE.green, 'cancelled': CRM_PALETTE.grey };
+const CRM_ACTIVITY_COLORS = { 'upcoming': CRM_PALETTE.blue, 'in progress': CRM_PALETTE.blueStrong, 'completed': CRM_PALETTE.green, 'cancelled': CRM_PALETTE.red };
 
 function crmDrawChart(boxIdOrElement, items) {
   const box = typeof boxIdOrElement === 'string' ? document.getElementById(boxIdOrElement) : boxIdOrElement;
@@ -7162,7 +7213,7 @@ const CRM_RP_COLORS = {
   arrangement: { 'customer pickup': CRM_PALETTE.amber, 'food delivery': CRM_PALETTE.green, 'on-site catering': CRM_PALETTE.blue, 'buffet with setup': CRM_PALETTE.blue },
   priority: { low: CRM_PALETTE.green, medium: CRM_PALETTE.yellow, high: CRM_PALETTE.orange, urgent: CRM_PALETTE.red },
   ticketStatus: { 'open': CRM_PALETTE.blue, 'in progress': CRM_PALETTE.blueLight, 'waiting for customer': CRM_PALETTE.amber, 'pending': CRM_PALETTE.amber, 'resolved': CRM_PALETTE.green, 'closed': CRM_PALETTE.grey },
-  stage: { 'new inquiry': CRM_PALETTE.amberLight, 'in progress': CRM_PALETTE.blue, 'in discussion': CRM_PALETTE.blueLight, 'quotation preparation': CRM_PALETTE.amberStrong, 'quotation sent': CRM_PALETTE.amber, 'negotiation': CRM_PALETTE.blueStrong, 'confirmed': CRM_PALETTE.green, 'completed': CRM_PALETTE.greenStrong, 'served': CRM_PALETTE.greenStrong, 'declined': CRM_PALETTE.red, 'cancelled': CRM_PALETTE.grey, 'withdrawn': CRM_PALETTE.grey }
+  stage: { 'new inquiry': CRM_PALETTE.amberLight, 'in progress': CRM_PALETTE.blue, 'in discussion': CRM_PALETTE.blueLight, 'quotation preparation': CRM_PALETTE.amberStrong, 'quotation sent': CRM_PALETTE.amber, 'negotiation': CRM_PALETTE.blueStrong, 'confirmed': CRM_PALETTE.green, 'completed': CRM_PALETTE.greenStrong, 'served': CRM_PALETTE.greenStrong, 'declined': CRM_PALETTE.red, 'cancelled': CRM_PALETTE.red, 'withdrawn': CRM_PALETTE.grey }
 };
 
 function crmRpFmt(v) { return Number.isInteger(v) ? String(v) : String(Math.round(v * 10) / 10); }
@@ -7319,7 +7370,7 @@ function crmFillReports(data) {
     statusCounts[k] = (statusCounts[k] || 0) + num(i.count);
   });
   const statusRows = statusNames.map(label => ({ label, count: statusCounts[label.toLowerCase()] || 0 }));
-  draw('inquiryStageChart', statusRows.map(paint({ 'in progress': CRM_PALETTE.blue, 'confirmed': CRM_PALETTE.green, 'declined': CRM_PALETTE.red, 'cancelled': CRM_PALETTE.grey }, CRM_PALETTE.grey)));
+  draw('inquiryStageChart', statusRows.map(paint({ 'in progress': CRM_PALETTE.blue, 'confirmed': CRM_PALETTE.green, 'declined': CRM_PALETTE.red, 'cancelled': CRM_PALETTE.red }, CRM_PALETTE.grey)));
   draw('bookingArrangementChart', list(s.arrangement).map(paint({ 'on-site catering': CRM_PALETTE.blue, 'buffet with setup': CRM_PALETTE.blue, 'food delivery': CRM_PALETTE.green, 'customer pickup': CRM_PALETTE.amber }, CRM_PALETTE.grey)));
   const f = s.finance || {};
   const finRows = [['Quotation Value Sent', f.quotation_value, ''], ['Confirmed Booking Value', f.booking_value, ''],
@@ -7641,6 +7692,7 @@ function crmReportData(pane) {
     type: (pane && pane.dataset.reportType) || (page && page.dataset.reportType) || 'sales',
     dateLabel: (pane && pane.dataset.dateLabel) || '',
     range: text(el('reportDateLabel')) || text(document.querySelector('#reportDateDropdown .custom-dropdown-toggle')) || 'All dates',
+    rangeDates: text(el('reportRangeText')),   // e.g. "Dec 1, 2026 \u2013 Dec 31, 2026" (shown beside the Monthly dropdown)
     today: new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }),
     user: localStorage.getItem('userName') || text(user) || 'Unknown',   // saves the real name as localStorage 'userName' at login
     stats: stats,
@@ -10161,6 +10213,13 @@ const CRM_CUST_PAYMENT_CLASS = {
 };
 
 // Same card as the Inquiries page: .iq-card > .iq-card-head (avatar + name + ref) > .iq-lines > .iq-actions
+// Same pill as Settings: .status-badge + .status-active (blue) / .status-inactive (gray); Deleted uses the red .status-cancelled
+function crmCustStatusBadge(c) {
+  const text = c.is_deleted ? "Deleted" : (c.status || "Active");
+  const cls = c.is_deleted ? "crm-status-red" : ({ active: "crm-status-green", inactive: "crm-status-gray" }[String(text).toLowerCase()] || "crm-status-gray");
+  return '<span class="stage-pill ' + cls + '">' + crmEscape(text) + "</span>";
+}
+
 function crmCustCardHTML(c) {
   const dash = (v) => crmEscape(v || "—");
   const initials = String(c.full_name || "").split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join("") || "?";
@@ -10172,11 +10231,13 @@ function crmCustCardHTML(c) {
           '<h4 class="iq-customer">' + dash(c.full_name) + "</h4>" +
           '<span class="iq-ref">' + crmEscape(c.customer_code) + "</span>" +
         "</div>" +
+        crmCustStatusBadge(c) +
       "</div>" +
       '<ul class="iq-lines">' +
         '<li><i class="bi bi-envelope" aria-hidden="true"></i>' + dash(c.email) + "</li>" +
         '<li><i class="bi bi-telephone" aria-hidden="true"></i>' + dash(c.phone) + "</li>" +
         '<li><i class="bi bi-calendar4" aria-hidden="true"></i>Registered: ' + crmEscape(c.registered_label || crmCustDate(c.registered_at)) + "</li>" +
+        (c.is_deleted ? '<li><i class="bi bi-person-x" aria-hidden="true"></i>Deleted: ' + crmEscape(c.deleted_label) + "</li>" : "") +
       "</ul>" +
       '<div class="iq-actions">' +
         '<button type="button" class="btn modal-btn-save iq-view" data-cust-view="' + crmEscape(c.customer_id) + '"><i class="bi bi-arrow-right" aria-hidden="true"></i>View Details</button>' +
@@ -10200,7 +10261,7 @@ function crmCustDetailHTML(d) {
       : '<p class="iq-state m-0">' + empty + "</p>";
 
   const inquiryRows = (d.inquiries || []).map((r) => "<tr>" +
-    td('<span class="iq-ref">' + dash(r.inquiry_ref) + "</span>") + td(dash(crmInquiryFields(r).title)) + td(crmCustDate(r.event_date)) + td(dash(crmArrangementLabel(r.arrangement))) +
+    td('<span class="iq-ref">' + dash(r.inquiry_ref) + "</span>") + td(dash(/pick|deliver/i.test(r.arrangement || "") ? "" : r.event_name)) + td(crmCustDate(r.event_date)) + td(dash(crmArrangementLabel(r.arrangement))) +
     td(crmOpsPill(r.stage, CRM_CUST_STATUS_CLASS)) + td(dash(r.assigned_staff || "Unassigned")) + td(crmCustDate(r.submitted_at)) + "</tr>");
 
   const bookingRows = (d.bookings || []).map((r) => "<tr>" +
@@ -10235,7 +10296,10 @@ function crmCustDetailHTML(d) {
     '<div class="card iq-detail-card cust-detail-head">' +
       '<div class="cust-detail-id">' +
         '<span class="iq-ref">' + crmEscape(c.customer_code) + "</span>" +
-        '<div class="cust-detail-name" role="heading" aria-level="2">' + dash(c.full_name) + "</div>" +
+        '<div class="cust-detail-line">' +
+          '<div class="iq-detail-ref" role="heading" aria-level="2">' + dash(c.full_name) + "</div>" +
+          crmCustStatusBadge(c) +
+        "</div>" +
       "</div>" +
       '<div class="cust-detail-reg">' +
         '<span class="av-d-label">Date Registered</span>' +
@@ -10264,12 +10328,12 @@ function crmInitCustomers(root) {
   const state = $("#custState");
   const count = $("#custCount");
   const input = $("#custSearch");
-  const regMenu = $("#custRegMenu");
-  const regLabel = $("#custRegLabel");
+  const statusMenu = $("#custStatusMenu");
+  const statusLabel = $("#custStatusLabel");
   const noResults = $("#custNoResults");
   if (!listView || !detailView || !grid) return;
 
-  let reg = "all";   // all | today | 7d | 30d | month | year
+  let status = "all"; // all | active | deleted
   let seq = 0;       // ignore answers that arrive after a newer request
   let timer = null;
 
@@ -10294,7 +10358,7 @@ function crmInitCustomers(root) {
     grid.innerHTML = list.map(crmCustCardHTML).join("");
     const n = Number.isFinite(total) ? total : list.length;
     count.textContent = n + (n === 1 ? " customer" : " customers");
-    const filtering = input.value.trim() !== "" || reg !== "all";
+    const filtering = input.value.trim() !== "" || status !== "all";
     // Search / filter matched nothing -> shared "No results found" box; no customers at all -> plain message.
     if (noResults) noResults.hidden = !(filtering && list.length === 0);
     state.hidden = list.length > 0 || (filtering && !!noResults);
@@ -10305,7 +10369,7 @@ function crmInitCustomers(root) {
     const mine = ++seq;
     if (!grid.children.length) { if (noResults) noResults.hidden = true; state.hidden = false; state.textContent = "Loading customers..."; }
     try {
-      const data = await getJson({ action: "list", q: input.value.trim(), registered: reg });
+      const data = await getJson({ action: "list", q: input.value.trim(), status: status });
       if (mine !== seq) return;
       render(Array.isArray(data.customers) ? data.customers : [], Number(data.total));
     } catch (error) {
@@ -10318,24 +10382,29 @@ function crmInitCustomers(root) {
     }
   }
 
-  function setReg(value) {
-    reg = value || "all";
-    regMenu.querySelectorAll(".custom-dropdown-item").forEach((a) => {
-      const on = (a.dataset.value || "all") === reg;
-      a.toggleAttribute("aria-selected", on);
-      if (on && regLabel) regLabel.textContent = a.textContent.trim();
+  function markSelected(menu, label, value) {
+    menu.querySelectorAll(".custom-dropdown-item").forEach((a) => {
+      const on = (a.dataset.value || "all") === value;
+      a.removeAttribute("aria-selected");   // never show a check mark in this filter
+      if (on && label) label.textContent = a.textContent.trim();
     });
-    load();
   }
 
   input.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(load, 250); });
   input.addEventListener("search", () => { clearTimeout(timer); timer = setTimeout(load, 50); });
-  regMenu.addEventListener("click", (event) => {
-    const item = event.target.closest(".custom-dropdown-item");
-    if (!item) return;
-    event.preventDefault();
-    setReg(item.dataset.value);
-  });
+  function bindFilter(menu, label, apply) {
+    menu.addEventListener("click", (event) => {
+      const item = event.target.closest(".custom-dropdown-item");
+      if (!item) return;
+      event.preventDefault();
+      const value = item.dataset.value || "all";
+      apply(value);
+      markSelected(menu, label, value);
+      load();
+    });
+  }
+  bindFilter(statusMenu, statusLabel, (value) => { status = value; });
+  markSelected(statusMenu, null, "all");   // clear the check mark that starts on "All Statuses"
 
   function showList() {
     detailView.hidden = true;

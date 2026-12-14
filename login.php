@@ -26,7 +26,22 @@ header("Expires: 0");
 // Reuse the shared MySQLi connection.
 require_once __DIR__ . "/config/database.php";
 
+// ---- Login protection settings (change the numbers here) ----
+const LOGIN_MAX_ATTEMPTS = 5;     // wrong passwords allowed before the account is locked
+const LOGIN_LOCK_MINUTES = 15;    // how long the account stays locked
+const LOGIN_WARN_AT_LEFT = 5;     // show "N attempts left" once this many (or fewer) are left; 5 = show it from the 1st wrong password
+const LOGIN_SUGGEST_RESET_AT_LEFT = 5;   // suggest Forgot Password (and highlight the link) when this many (or fewer) are left; 5 = on every wrong password
+
 $errorMessage = "";
+$suggestReset = false;            // true -> highlight the "Forgot Password?" link
+$lockedUntilTs = 0;               // unix time when the lock ends (0 = not locked), used to keep the lock message correct on refresh
+const LOGIN_FLASH_KEEP_SECONDS = 1800;   // a refreshed page keeps the last login result for this long (30 minutes)
+
+// "Too many failed attempts. Try again in N minute(s)..."
+$lockMessage = static function (int $seconds): string {
+    $minutes = max(1, (int)ceil($seconds / 60));
+    return "Too many failed attempts. Try again in " . $minutes . " minute" . ($minutes === 1 ? "" : "s") . ", or use Forgot Password to reset it.";
+};
 $identifier = "";
 $identifierError = "";
 $passwordError = "";
@@ -48,6 +63,31 @@ if (isset($_SESSION["user_id"])) {
 // Create a CSRF token for the login form.
 if (empty($_SESSION["login_csrf_token"])) {
     $_SESSION["login_csrf_token"] = bin2hex(random_bytes(32));
+}
+
+// Show the result of the previous failed login again after a refresh (F5) or a revisit.
+// It is kept in the session, so refreshing never re-sends the password and never counts as an attempt.
+// It is replaced by the next login try, removed after a successful login, and dropped after 30 minutes.
+if ($_SERVER["REQUEST_METHOD"] !== "POST" && isset($_SESSION["login_flash"]) && is_array($_SESSION["login_flash"])) {
+    $flash = $_SESSION["login_flash"];
+    $flashAge = time() - (int)($flash["savedAt"] ?? 0);
+    $flashLockEnds = (int)($flash["lockedUntilTs"] ?? 0);
+    $lockLeft = $flashLockEnds - time();
+    if ($successMessage !== "" || $flashAge > LOGIN_FLASH_KEEP_SECONDS || ($flashLockEnds > 0 && $lockLeft <= 0)) {
+        unset($_SESSION["login_flash"]);          // coming from sign-up / reset, too old, or the lock already ended
+    } else {
+        $str = static fn($key) => is_string($flash[$key] ?? null) ? $flash[$key] : "";
+        $errorMessage = $str("errorMessage");
+        $identifier = $str("identifier");
+        $identifierError = $str("identifierError");
+        $passwordError = $str("passwordError");
+        $credentialError = $str("credentialError");
+        $suggestReset = !empty($flash["suggestReset"]);
+        if ($flashLockEnds > 0) {
+            $lockedUntilTs = $flashLockEnds;
+            $credentialError = $lockMessage($lockLeft);   // the minutes keep counting down
+        }
+    }
 }
 
 // Handle submitted login forms.
@@ -88,6 +128,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
                         u.account_status AS status,
                         u.failed_login_attempts,
                         u.locked_until,
+                        GREATEST(0, TIMESTAMPDIFF(SECOND, NOW(), u.locked_until)) AS lock_seconds,
                         r.role_name
                      FROM users AS u
                      INNER JOIN roles AS r ON r.role_id = u.role_id
@@ -105,7 +146,8 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
                 $user = $statement->get_result()->fetch_assoc();
                 $statement->close();
 
-                $isLocked = $user && !empty($user["locked_until"]) && strtotime($user["locked_until"]) > time();
+                $lockSeconds = $user ? (int)($user["lock_seconds"] ?? 0) : 0;
+                $isLocked = $user && $lockSeconds > 0;
                 $validPassword = $user && password_verify($password, $user["password_hash"]);
                 $loginOk = $user && !$isLocked && $validPassword && $user["status"] === "Active";
                 $attemptedEmail = mb_substr($identifier, 0, 255);
@@ -118,17 +160,45 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
                 $attempt->close();
 
                 if (!$loginOk) {
-                    if ($user && !$isLocked) {
+                    $credentialError = "Invalid username/email or password.";
+
+                    if ($user && $isLocked) {
+                        // Already locked: correct or wrong password, tell the user how long to wait.
+                        $credentialError = $lockMessage($lockSeconds);
+                        $lockedUntilTs = time() + $lockSeconds;
+                        $suggestReset = true;
+                    } elseif ($user) {
+                        // Count this failure. A lock that has already expired starts the count from zero.
+                        $before = (int)$user["failed_login_attempts"];
+                        if (!empty($user["locked_until"]) && $lockSeconds === 0) $before = 0;   // lock already ended
+                        $newCount = $before + 1;
+                        $lockNow = $newCount >= LOGIN_MAX_ATTEMPTS ? 1 : 0;
+
                         $failure = $conn->prepare("UPDATE users SET
-                            failed_login_attempts = LEAST(3, failed_login_attempts + 1),
-                            locked_until = IF(failed_login_attempts >= 3, DATE_ADD(NOW(), INTERVAL 15 MINUTE), NULL),
+                            failed_login_attempts = ?,
+                            locked_until = IF(?, DATE_ADD(NOW(), INTERVAL " . (int)LOGIN_LOCK_MINUTES . " MINUTE), NULL),
                             last_failed_login_at = NOW()
                             WHERE user_id = ?");
-                        $failure->bind_param("i", $user["user_id"]);
+                        $userIdForUpdate = (int)$user["user_id"];
+                        $failure->bind_param("iii", $newCount, $lockNow, $userIdForUpdate);
                         $failure->execute();
                         $failure->close();
+
+                        if ($lockNow) {
+                            $credentialError = $lockMessage((int)LOGIN_LOCK_MINUTES * 60);
+                            $lockedUntilTs = time() + (int)LOGIN_LOCK_MINUTES * 60;
+                            $suggestReset = true;
+                        } else {
+                            $left = LOGIN_MAX_ATTEMPTS - $newCount;
+                            if ($left <= LOGIN_WARN_AT_LEFT) {
+                                $credentialError .= " " . $left . " attempt" . ($left === 1 ? "" : "s") . " left.";
+                            }
+                            if ($left <= LOGIN_SUGGEST_RESET_AT_LEFT) {
+                                $credentialError .= " Forgot your password? Use Forgot Password below.";
+                                $suggestReset = true;
+                            }
+                        }
                     }
-                    $credentialError = "Invalid username/email or password.";
                     $successMessage = "";
                 } else {
                     $success = $conn->prepare("UPDATE users SET failed_login_attempts = 0, locked_until = NULL, last_login_at = NOW() WHERE user_id = ?");
@@ -145,8 +215,8 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
                     $_SESSION["role_id"] = (int) $user["role_id"];
                     $_SESSION["role_name"] = $user["role_name"];
 
-                    // Remove the form token after successful authentication.
-                    unset($_SESSION["login_csrf_token"]);
+                    // Remove the form token and the old failed-login message after successful authentication.
+                    unset($_SESSION["login_csrf_token"], $_SESSION["login_flash"]);
 
                     // Redirect to the protected app entry point.
                     header("Location: index.php");
@@ -157,8 +227,31 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
                 error_log("Login database error: " . $e->getMessage());
                 http_response_code(500);
                 $errorMessage = "Login is temporarily unavailable. Please try again later.";
+                // On localhost only: show the real database error so it can be fixed. Never shown on a live site.
+                $serverName = strtolower((string)($_SERVER["SERVER_NAME"] ?? ""));
+                if (in_array($serverName, ["localhost", "127.0.0.1", "::1"], true)) {
+                    $errorMessage .= " [DEBUG: " . $e->getMessage() . "]";
+                }
             }
         }
+    }
+
+    // REDIRECT AFTER POST: a failed login must not stay a POST page, otherwise pressing
+    // Refresh (F5) re-sends the same wrong password and counts as another attempt.
+    // The result is kept in the session and shown once on a normal GET page instead.
+    if (http_response_code() !== 500) {
+        $_SESSION["login_flash"] = [
+            "errorMessage" => $errorMessage,
+            "identifier" => $identifier,
+            "identifierError" => $identifierError,
+            "passwordError" => $passwordError,
+            "credentialError" => $credentialError,
+            "suggestReset" => $suggestReset,
+            "lockedUntilTs" => $lockedUntilTs,
+            "savedAt" => time(),
+        ];
+        header("Location: login.php");
+        exit;
     }
 }
 ?>
@@ -254,11 +347,11 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
                 <img src="icons/eye-open.svg" class="eye-open-icon" alt="Hide Password">
               </button>
             </div>
-            <div class="su-field-error" id="loginPasswordError" aria-live="polite"><?= htmlspecialchars($passwordError !== "" ? $passwordError : $credentialError, ENT_QUOTES, "UTF-8") ?></div>
+            <div class="su-field-error" id="loginPasswordError" aria-live="polite"<?= $credentialError !== "" ? ' data-credential="1"' : "" ?>><?= htmlspecialchars($passwordError !== "" ? $passwordError : $credentialError, ENT_QUOTES, "UTF-8") ?></div>
           </div>
 
 
-          <a href="forgot-password.php" class="forgot text-end d-block mb-3">Forgot Password?</a>
+          <a href="forgot-password.php" class="forgot text-end d-block mb-3<?= $suggestReset ? ' is-suggested' : '' ?>">Forgot Password?</a>
 
 
           <button type="submit" class="btn btn-submit rounded-pill w-100 fw-semibold">Log in</button>
