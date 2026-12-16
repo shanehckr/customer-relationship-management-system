@@ -2,6 +2,14 @@
 
 A role-based CRM for handling catering inquiries, quotations, bookings, customer communications, payments, and operational reporting.
 
+## Low Fidelity Wireframe
+
+<https://balsamiq.cloud/sj02si3/p8fsfwk/rA310>
+
+## High Fidelity Wireframe
+
+<https://www.figma.com/design/21RIZZXQbKLUiQBbiqTCxq/BSCS3B-Customer-Relationship-Management-System?node-id=0-1&t=T1qMsyNxMcmMLu3c-1>
+
 ## Technology
 
 - PHP 8.1 or later (the included XAMPP setup currently uses PHP 8.4)
